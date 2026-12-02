@@ -132,15 +132,24 @@ object Keys {
         StickyKeys.releaseAll()
     }
 
+    /* Each key held long enough for the guest to read it: a press and release in the same instant is lost
+       when the Mac is busy (the same timing as the adb input file in trilith_jni.c). */
     fun typeSlowly(text: String, onDone: (() -> Unit)? = null) {
         Thread {
-            for (c in text) {
-                type(c)
-                try {
-                    Thread.sleep(20)
-                } catch (_: InterruptedException) {
-                    break
+            try {
+                for (c in text) {
+                    val (code, shift) = fromChar(c) ?: continue
+                    if (shift) TrilithCore.key(SHIFT, true).also { Thread.sleep(30) }
+                    TrilithCore.key(code, true)
+                    Thread.sleep(60)
+                    TrilithCore.key(code, false)
+                    if (shift) Thread.sleep(30).also { TrilithCore.key(SHIFT, false) }
+                    Thread.sleep(40)
                 }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                StickyKeys.releaseAll()
             }
             onDone?.invoke()
         }.start()
