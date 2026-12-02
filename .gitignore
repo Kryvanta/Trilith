@@ -1,0 +1,27 @@
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+.idea/
+.vscode/
+*.iml
+scratch/
+
+# Local IDE state, builds and guest artifacts
+.kotlin/
+.DS_Store
+__pycache__/
+*.dSYM/
+*.apk
+*.aab
+*.ipsw
+*.dmg
+*.img
+*.rom
+*.metallib
+*.spv
+*.jks
+*.keystore
+.env
+.env.local

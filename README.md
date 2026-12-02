@@ -1,0 +1,42 @@
+# Trilith
+
+**Run a virtual Mac on an Android phone.** Trilith boots macOS Sequoia using an ARM64 JIT, virtual Mac devices and a Vulkan renderer. Use the phone as a trackpad and keyboard, or connect a compatible external display.
+
+[Tiếng Việt](README.vi.md) · Developed by **Kryvanta** · See also [iDesk](https://github.com/Kryvanta/iDesk) for iPhone and iPad and [Olyvexis](https://github.com/Kryvanta/Olyvexis) for Android desktop mode.
+
+> **Experimental.** Trilith boots to the desktop on a Galaxy Z Flip5. Login can be slow, and wallpaper and window contents can render incorrectly.
+
+## Features
+
+- **Virtual Mac** with an ARM64 JIT, software MMU and virtual Mac devices.
+- **Graphics** with Metal-to-SPIR-V shader translation and Vulkan replay.
+- **Input** through the phone’s touch controls and keyboard, or a mouse and keyboard paired with Android.
+- **Networking** through virtual Ethernet using the Android connection. macOS Wi-Fi and Bluetooth radios are still unimplemented.
+
+## External display
+
+Connect the external display before starting macOS. Trilith uses the active mode reported by Android, up to 3840×2160, and keeps the saved mode for phone-only sessions. Reboot the virtual Mac to adopt a display connected during a session.
+
+## Build and install
+
+Use JDK 17, Android SDK 35 and NDK `29.0.14206865`. The app requires a 64-bit ARM device running Android 10 or later. The Z Flip5 is the primary test device.
+
+```bash
+git clone https://github.com/Kryvanta/Trilith.git
+cd Trilith
+./gradlew :app:assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+## Development
+
+| Path | Role |
+| --- | --- |
+| `app/` | Android UI, input and Vulkan runtime |
+| `engine/` | CPU, memory and virtual hardware |
+| `gpu/` | Metal-to-SPIR-V shader compiler (`libair2spv.so`) |
+| `tools/` | Build the LLVM SPIR-V SDK, fetch the boot ROM |
+
+macOS, Apple’s boot ROM and Apple’s shaders are excluded from the repository. See [Apple’s software license terms](https://www.apple.com/legal/sla/) before running macOS.
+
+[AGPL-3.0](LICENSE) · © Kryvanta · Trilith is not affiliated with Apple, Google or any app developer.

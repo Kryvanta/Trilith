@@ -1,0 +1,686 @@
+/* Trilith: the JNI side of the first milestone.
+ *
+ * Copyright (C) 2026 the Trilith contributors.
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * TrilithCore.selfTest() brings up the parts of the engine's engine that do not need a guest:
+ * the host timer, the JIT region (a block written and run), and an HvMachine with a CPU
+ * and a little RAM. It returns a report for the app's screen and logcat.
+ */
+#include <jni.h>
+#include <sys/syscall.h>
+#include <linux/memfd.h>
+#include <unistd.h>
+
+#include <android/bitmap.h>
+#include <android/data_space.h>
+#include <android/log.h>
+#include <android/native_window_jni.h>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "cpu_features.h"
+#include "jit_region.h"
+#include "machine.h"
+#include "sysreg.h"
+
+#define TAG "TrilithCore"
+
+uint64_t trilith_counter_freq(void);
+extern int trilith_jit_mode;
+extern int trilith_commpage_type;
+
+typedef struct {
+    char buf[2048];
+    size_t len;
+    int failed;
+} Report;
+
+static void say(Report *r, int ok, const char *fmt, ...) {
+    char line[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    if (!ok) r->failed = 1;
+    __android_log_print(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, TAG, "%s", line);
+    int n = snprintf(r->buf + r->len, sizeof r->buf - r->len, "%s %s\n", ok ? "✓" : "✗", line);
+    if (n > 0 && r->len + (size_t)n < sizeof r->buf) r->len += (size_t)n;
+}
+
+static void test_timer(Report *r) {
+    uint64_t a = hv_counter();
+    usleep(10000);
+    uint64_t b = hv_counter();
+    double ms = (double)(b - a) / 24000.0;
+    say(r, ms > 5 && ms < 200, "host counter %.1f MHz, rescaled to 24 MHz: 10 ms slept read as %.1f ms",
+        (double)trilith_counter_freq() / 1e6, ms);
+    say(r, trilith_commpage_type >= 0, "commpage stand-in at 0xfffffc000: guest counter reads %s",
+        trilith_commpage_type == 1 ? "inline (CNTVCT_EL0)" : trilith_commpage_type == 0 ? "through the helper (rescaled)" : "would crash (not mapped)");
+}
+
+static void test_cpu(Report *r) {
+    char missing[512];
+    int n = trilith_cpu_missing(missing, sizeof missing);
+    if (n) say(r, 0, "CPU lacks %d of the %d features the engine promises macOS: %s", n, trilith_cpu_checked(), missing);
+    else say(r, 1, "CPU has all %d instruction features the engine promises macOS", trilith_cpu_checked());
+}
+
+static void test_jit(Report *r) {
+    HvJitRegion region;
+    if (hv_jit_region_open(&region, 1 << 20) != 0) {
+        say(r, 0, "JIT region: no executable memory");
+        return;
+    }
+    uint32_t *code = hv_jit_reserve(&region, 2);
+    static const uint32_t body[2] = {0xd2800540, 0xd65f03c0}; /* mov x0, #42; ret */
+    hv_jit_write(&region, code, body, sizeof body);
+    hv_jit_finish(&region, code, 2);
+    long got = ((long (*)(void))code)();
+    say(r, got == 42, "JIT region (%s): a written block ran and returned %ld",
+        trilith_jit_mode == 1 ? "memfd, RX + RW alias" : "anonymous RWX", got);
+    hv_jit_region_close(&region);
+}
+
+static void test_machine(Report *r) {
+    HvMachine *m = calloc(1, sizeof *m);
+    HvCpu *cpu = calloc(1, sizeof *cpu);
+    if (!m || !cpu) {
+        say(r, 0, "HvMachine: out of memory (%zu + %zu bytes)", sizeof *m, sizeof *cpu);
+        free(m), free(cpu);
+        return;
+    }
+    if (hv_machine_init(m, 16u << 20) != 0) {
+        say(r, 0, "HvMachine: init failed");
+        free(m), free(cpu);
+        return;
+    }
+    const uint64_t ram_size = 64u << 20;
+    void *ram = mmap(NULL, ram_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    int added = ram != MAP_FAILED && hv_machine_add_ram(m, 0x70000000ull, ram_size, ram, 0) == 0;
+    hv_cpu_reset(cpu, m);
+    say(r, added, "HvMachine: initialised with a 16 MB JIT cache, 64 MB of guest RAM and CPU 0 at EL%u (%zu KB of state)",
+        cpu->el, (sizeof *m + sizeof *cpu) >> 10);
+    uint32_t probe = 0x48656e67; /* "Heng" */
+    uint32_t back = 0;
+    int rw = added && hv_phys_write(m, 0x70001000ull, &probe, 4) == 0 && hv_phys_read(m, 0x70001000ull, &back, 4) == 0;
+    say(r, rw && back == probe, "guest physical memory: wrote and read back %08x", back);
+    hv_machine_free(m);
+    if (ram != MAP_FAILED) munmap(ram, ram_size);
+    free(m);
+    free(cpu);
+}
+
+extern int hv_pvg_vulkan_probe(char *out, size_t cap);
+extern int hv_pvg_air2spv_available(void);
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_selfTest(JNIEnv *env, jclass cls) {
+    (void)cls;
+    Report r = {.len = 0};
+    say(&r, 1, "the engine engine for Android, page size %ld KB", sysconf(_SC_PAGESIZE) >> 10);
+    test_timer(&r);
+    test_cpu(&r);
+    test_jit(&r);
+    test_machine(&r);
+    char gpu[192] = "";
+    int gpu_ok = hv_pvg_vulkan_probe(gpu, sizeof gpu);
+    say(&r, gpu_ok, "Vulkan 1.3 GPU: %s", gpu[0] ? gpu : (gpu_ok ? "available" : "not available"));
+    int spv_ok = hv_pvg_air2spv_available();
+    say(&r, spv_ok, "Metal -> SPIR-V shader compiler: %s", spv_ok ? "on-device (libair2spv.so)" : "external cache only");
+    say(&r, !r.failed, r.failed ? "core did not initialise" : "core initialised");
+    return (*env)->NewStringUTF(env, r.buf);
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_gpuStatus(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char gpu[192] = "";
+    int ok = hv_pvg_vulkan_probe(gpu, sizeof gpu);
+    char out[224];
+    snprintf(out, sizeof out, "%s:%s", ok ? "OK" : "NO", gpu);
+    return (*env)->NewStringUTF(env, out);
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_hasShaderCompiler(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    return hv_pvg_air2spv_available() ? JNI_TRUE : JNI_FALSE;
+}
+
+/* ---- A virtual Mac from the app (trilith-vm.h, the same C API the iOS app uses) ---- */
+#include <pthread.h>
+
+#include "trilith-ios-jit.h"
+#include "trilith-vm.h"
+#include "pvg_lite.h"
+
+static char input_path[1100];
+static void *input_thread(void *unused);
+
+/* The engine and the restore tools write to stdout and stderr; an app's go nowhere, so a thread copies
+   them to logcat ("Trilith"), a line at a time. */
+static void *log_pump(void *arg) {
+    int fd = (int)(intptr_t)arg;
+    char buf[4096];
+    size_t have = 0;
+    for (;;) {
+        ssize_t n = read(fd, buf + have, sizeof buf - 1 - have);
+        if (n <= 0) break;
+        have += (size_t)n;
+        size_t start = 0;
+        for (size_t i = 0; i < have; i++)
+            if (buf[i] == '\n') {
+                buf[i] = 0;
+                __android_log_write(ANDROID_LOG_INFO, "Trilith", buf + start);
+                start = i + 1;
+            }
+        if (start == 0 && have == sizeof buf - 1) { /* a line longer than the buffer */
+            buf[have] = 0;
+            __android_log_write(ANDROID_LOG_INFO, "Trilith", buf);
+            have = 0;
+        } else {
+            memmove(buf, buf + start, have - start);
+            have -= start;
+        }
+    }
+    return NULL;
+}
+
+static void log_pump_init(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    int p[2];
+    if (pipe(p) != 0) return;
+    dup2(p[1], 1);
+    dup2(p[1], 2);
+    close(p[1]);
+    pthread_t t;
+    if (pthread_create(&t, NULL, log_pump, (void *)(intptr_t)p[0]) == 0) pthread_detach(t);
+}
+
+static void start_log_pump(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, log_pump_init);
+}
+
+static uint64_t read_ecid(const char *path) {
+    unsigned long long ecid = 0;
+    FILE *f = fopen(path, "r");
+    if (f) {
+        if (fscanf(f, "%llx", &ecid) != 1) ecid = 0;
+        fclose(f);
+    }
+    return ecid;
+}
+
+/* The board duplicates the descriptor during creation and owns that copy.
+   Close our copy after startup so a stopped VM's pages can be reclaimed. */
+static pthread_mutex_t ram_config_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int configure_guest_ram(const char *file, const char *name) {
+    int fd = name ? (int)syscall(__NR_memfd_create, name, MFD_CLOEXEC) : -1;
+    unsetenv("HV_RAM_FD");
+    if (fd >= 0) {
+        char fdnum[16];
+        snprintf(fdnum, sizeof fdnum, "%d", fd);
+        setenv("HV_RAM_FD", fdnum, 1);
+        setenv("HV_RAM_NO_PREFAULT", "1", 1);
+    } else {
+        unsetenv("HV_RAM_NO_PREFAULT");
+    }
+    setenv("HV_RAM_FILE", file, 1);
+    return fd;
+}
+
+static void release_ram_config(int fd) {
+    unsetenv("HV_RAM_FD");
+    if (fd >= 0) close(fd);
+    pthread_mutex_unlock(&ram_config_lock);
+}
+
+/* Boots the Mac in folder dir (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid, as MacInstaller
+   keeps them). null when it runs, else why not. */
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env, jclass cls, jstring jdir, jint ram_mb,
+                                                                      jint cpus, jint external_width, jint external_height) {
+    (void)cls;
+    start_log_pump();
+    const char *dir = (*env)->GetStringUTFChars(env, jdir, NULL);
+    char rom[1024], disk[1024], aux[1024], ecid_path[1024], err[256] = "";
+    snprintf(rom, sizeof rom, "%s/AVPBooter.vmapple2.bin", dir);
+    snprintf(disk, sizeof disk, "%s/disk.img", dir);
+    snprintf(aux, sizeof aux, "%s/aux.img", dir);
+    snprintf(ecid_path, sizeof ecid_path, "%s/disk.img.ecid", dir);
+    /* Guest RAM in a file, as the engine's iOS app does (Machines.swift, GuestMemory): Samsung's memory guard
+       ("Heimdall") kills an app past 4 GB of anonymous memory even with a foreground service, and a file's
+       pages are not counted as that. The file is unlinked once mapped. */
+    /* Not on flash, though: the kernel writes a mapped file's dirty pages back, and with macOS's RAM in one
+       that was 35 MB/s of writes for as long as the Mac ran (38 GB in a session), which slowed everything.
+       A memfd is the same shared mapping with no file under it (HV_RAM_FD: the engine maps that descriptor). A file "ram-on-flash" beside the disk image brings the file back. */
+    char ram_file[1024], ram_flag[1024];
+    snprintf(ram_file, sizeof ram_file, "%s/guest-ram", dir);
+    snprintf(ram_flag, sizeof ram_flag, "%s/ram-on-flash", dir);
+    /* The display's refresh event (event 8) while the guest asks for it: what animations driven by the display's
+       timing wait for (Setup Assistant's window stopped after its first frame without it). */
+    setenv("HV_PVG_VBLANK", "1", 0);
+    { /* experiment: which status bit carries the display's events (a file "vblank-status" holds it) */
+        char vf[1100], b[16] = "";
+        snprintf(vf, sizeof vf, "%s/vblank-status", dir);
+        FILE *f = fopen(vf, "r");
+        if (f) { if (fgets(b, sizeof b, f)) setenv("HV_PVG_VBLANK_STATUS", b, 1); fclose(f); }
+        else unsetenv("HV_PVG_VBLANK_STATUS");
+    }
+    {
+        char cf[1100], b[64] = "";
+        snprintf(cf, sizeof cf, "%s/irq-cause", dir);
+        FILE *f = fopen(cf, "r");
+        if (f) {
+            if (fgets(b, sizeof b, f)) setenv("HV_PVG_CAUSE", b, 1);
+            if (strstr(b, "only")) setenv("HV_PVG_CAUSE_VBLANK_ONLY", "1", 1); else unsetenv("HV_PVG_CAUSE_VBLANK_ONLY");
+            fclose(f);
+        }
+        else unsetenv("HV_PVG_CAUSE");
+    }
+    /* The sound card stays: with no audio backend it plays by the wall clock. Without a card, Language Chooser's
+       welcome sound found no output device ("Prime: failed (-66680)") and its window never came on screen.
+       A file "no-sound" beside the disk image leaves the card out. */
+    {
+        char nf[1100];
+        snprintf(nf, sizeof nf, "%s/no-sound", dir);
+        if (access(nf, F_OK) == 0) setenv("HV_NO_SOUND", "1", 1);
+        else unsetenv("HV_NO_SOUND");
+    }
+    /* The GPU: enable Vulkan replay whenever Vulkan 1.3 hardware is supported (ensuring files/spirv exists
+       so pre-bundled shaders and newly recorded .metallib shaders both work out of the box). */
+    char spirv[1024], cpu_only_flag[1100], gpu_desc[192] = "";
+    snprintf(spirv, sizeof spirv, "%s/../../spirv", dir);
+    snprintf(cpu_only_flag, sizeof cpu_only_flag, "%s/cpu-only", dir);
+    mkdir(spirv, 0755);
+    if (access(cpu_only_flag, F_OK) != 0 && hv_pvg_vulkan_probe(gpu_desc, sizeof gpu_desc)) {
+        __android_log_print(ANDROID_LOG_INFO, TAG, "enabling Vulkan GPU backend: %s (spirv=%s)", gpu_desc, spirv);
+        setenv("TRILITH_PVG_VULKAN", "1", 1);
+        setenv("TRILITH_SPIRV_DIR", spirv, 1);
+    } else {
+        __android_log_print(ANDROID_LOG_WARN, TAG, "Vulkan GPU backend disabled (%s)", gpu_desc[0] ? gpu_desc : "cpu-only");
+        unsetenv("TRILITH_PVG_VULKAN");
+    }
+    {
+        uint32_t width = 1920, height = 1080;
+        char path[1100];
+        snprintf(path, sizeof path, "%s/display-size", dir);
+        FILE *file = fopen(path, "r");
+        if (file) {
+            unsigned w, h;
+            if (fscanf(file, "%u %u", &w, &h) == 2 && w >= 640 && w <= 3840 && h >= 480 && h <= 2160) {
+                width = w;
+                height = h;
+            }
+            fclose(file);
+        }
+        int use_external = external_width >= 640 && external_width <= 3840 &&
+                           external_height >= 480 && external_height <= 2160;
+        if (use_external) {
+            width = (uint32_t)external_width;
+            height = (uint32_t)external_height;
+        }
+        hv_pvg_lite_set_mode(width, height);
+        __android_log_print(ANDROID_LOG_INFO, TAG, "Mac display mode: %ux%u (%s)",
+                            width, height, use_external ? "external display" : "machine settings");
+    }
+    {
+        char hf[1100], hb[16] = "";
+        snprintf(hf, sizeof hf, "%s/refresh-hz", dir);
+        FILE *f = fopen(hf, "r");
+        if (f) {
+            unsigned hz = 0;
+            if (fscanf(f, "%u", &hz) == 1 && hz >= 15 && hz <= 120) {
+                snprintf(hb, sizeof hb, "%u", hz);
+                setenv("HV_HZ", hb, 1);
+            } else {
+                setenv("HV_HZ", "24", 1);
+            }
+            fclose(f);
+        } else {
+            setenv("HV_HZ", "24", 1);
+        }
+    }
+    {
+        static int input_started;
+        snprintf(input_path, sizeof input_path, "%s/input.txt", dir);
+        FILE *tf = fopen(input_path, "w"); /* empty at each boot: old lines are not done again */
+        if (tf) fclose(tf);
+        if (!input_started++) {
+            pthread_t it;
+            pthread_create(&it, NULL, input_thread, NULL);
+        }
+    }
+    (*env)->ReleaseStringUTFChars(env, jdir, dir);
+    uint64_t ecid = read_ecid(ecid_path);
+    if (!ecid) return (*env)->NewStringUTF(env, "This Mac has no identity (disk.img.ecid).");
+    if (!trilith_ios_jit_prewarm(512u << 20)) return (*env)->NewStringUTF(env, "No JIT region.");
+    pthread_mutex_lock(&ram_config_lock);
+    int ram_fd = configure_guest_ram(ram_file, access(ram_flag, F_OK) ? "trilith-guest-ram" : NULL);
+    int rc = trilith_vm_boot(rom, disk, aux, ecid, 0, (uint64_t)ram_mb, cpus, err, sizeof err);
+    release_ram_config(ram_fd);
+    if (rc != 0)
+        return (*env)->NewStringUTF(env, err[0] ? err : "The Mac did not start.");
+    return NULL;
+}
+
+JNIEXPORT jint JNICALL Java_dev_kryvanta_trilith_TrilithCore_state(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    return trilith_vm_state();
+}
+
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_stop(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    trilith_vm_stop();
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_exitReason(JNIEnv *env, jclass cls) {
+    (void)cls;
+    const char *r = trilith_vm_exit_reason();
+    return r ? (*env)->NewStringUTF(env, r) : NULL;
+}
+
+/* {blocks entered, CPUs on, guest at EL0 now}. */
+JNIEXPORT jlongArray JNICALL Java_dev_kryvanta_trilith_TrilithCore_stats(JNIEnv *env, jclass cls) {
+    (void)cls;
+    jlong v[3] = {(jlong)trilith_vm_blocks(), trilith_vm_cpus_on(), trilith_vm_guest_el0()};
+    jlongArray a = (*env)->NewLongArray(env, 3);
+    if (a) (*env)->SetLongArrayRegion(env, a, 0, 3, v);
+    return a;
+}
+
+/* {tx_frames, rx_frames, dns_answered}. */
+JNIEXPORT jlongArray JNICALL Java_dev_kryvanta_trilith_TrilithCore_netStats(JNIEnv *env, jclass cls) {
+    (void)cls;
+    jlong v[3] = {(jlong)trilith_vm_net_frames(1), (jlong)trilith_vm_net_frames(0), (jlong)trilith_vm_dns(0)};
+    jlongArray a = (*env)->NewLongArray(env, 3);
+    if (a) (*env)->SetLongArrayRegion(env, a, 0, 3, v);
+    return a;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_makeAux(JNIEnv *env, jclass cls, jstring jpath) {
+    (void)cls;
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    int ok = path && trilith_make_aux(path) == 0;
+    if (path) (*env)->ReleaseStringUTFChars(env, jpath, path);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_install(JNIEnv *env, jclass cls, jstring jrom, jstring jdisk,
+                                                                         jstring jaux, jlong ecid, jstring jipsw,
+                                                                         jstring jworkdir, jint ram_mb, jint cpus) {
+    (void)cls;
+    start_log_pump();
+    const char *rom = (*env)->GetStringUTFChars(env, jrom, NULL);
+    const char *disk = (*env)->GetStringUTFChars(env, jdisk, NULL);
+    const char *aux = (*env)->GetStringUTFChars(env, jaux, NULL);
+    const char *ipsw = (*env)->GetStringUTFChars(env, jipsw, NULL);
+    const char *workdir = (*env)->GetStringUTFChars(env, jworkdir, NULL);
+    char ram_file[1024];
+    snprintf(ram_file, sizeof ram_file, "%s/install-ram", workdir);
+    setenv("HV_WRITE_CACHE", "0", 1);
+    char err[256] = "";
+    int rc = -1;
+    if (!trilith_ios_jit_prewarm(512u << 20)) snprintf(err, sizeof err, "No JIT region.");
+    else {
+        pthread_mutex_lock(&ram_config_lock);
+        int ram_fd = configure_guest_ram(ram_file, "trilith-install-ram");
+        rc = trilith_vm_install(rom, disk, aux, (uint64_t)ecid, ipsw, workdir, (uint64_t)ram_mb, cpus, err, sizeof err);
+        release_ram_config(ram_fd);
+    }
+    (*env)->ReleaseStringUTFChars(env, jrom, rom);
+    (*env)->ReleaseStringUTFChars(env, jdisk, disk);
+    (*env)->ReleaseStringUTFChars(env, jaux, aux);
+    (*env)->ReleaseStringUTFChars(env, jipsw, ipsw);
+    (*env)->ReleaseStringUTFChars(env, jworkdir, workdir);
+    if (rc == 0) return NULL;
+    return (*env)->NewStringUTF(env, err[0] ? err : "Could not start the macOS installer.");
+}
+
+JNIEXPORT jint JNICALL Java_dev_kryvanta_trilith_TrilithCore_installStep(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    return trilith_install_step();
+}
+
+JNIEXPORT jdouble JNICALL Java_dev_kryvanta_trilith_TrilithCore_installProgress(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    return trilith_install_progress();
+}
+
+
+/* Driving the Mac from adb (testing): a file "input.txt" beside the disk image is followed line by line, as the
+   command-line host's HV_INPUT_FILE: "move X Y", "click X Y" (screen pixels, the pointer is walked there),
+   "key CODE" (a Linux key code, pressed and let go), "type WORDS", "wait SECONDS". */
+static void input_key(int code, int shift) {
+    if (shift) trilith_vm_key(42, 1), usleep(30000);
+    trilith_vm_key((uint16_t)code, 1), usleep(60000), trilith_vm_key((uint16_t)code, 0);
+    if (shift) usleep(30000), trilith_vm_key(42, 0);
+    usleep(60000);
+}
+static void input_type(const char *t) {
+    static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm", nums[] = "1234567890", shifted[] = "!@#$%^&*()";
+    static const struct { char c; uint8_t code, shift; } extra[] = {
+        {' ', 57, 0}, {'.', 52, 0}, {'-', 12, 0}, {'/', 53, 0}, {',', 51, 0}, {';', 39, 0}, {'\'', 40, 0}, {'=', 13, 0}, {'[', 26, 0},
+        {']', 27, 0}, {'\\', 43, 0}, {'`', 41, 0}, {'_', 12, 1}, {'+', 13, 1}, {':', 39, 1}, {'"', 40, 1}, {'|', 43, 1}, {'<', 51, 1},
+        {'>', 52, 1}, {'?', 53, 1}, {'~', 41, 1}, {'{', 26, 1}, {'}', 27, 1}, {'@', 3, 1}};
+    for (; *t; t++) {
+        int c = *t, up = c >= 'A' && c <= 'Z', code = 0;
+        if (up) c += 32;
+        const char *f;
+        if ((f = strchr(row1, c))) code = 16 + (int)(f - row1);
+        else if ((f = strchr(row2, c))) code = 30 + (int)(f - row2);
+        else if ((f = strchr(row3, c))) code = 44 + (int)(f - row3);
+        else if ((f = strchr(nums, c))) code = 2 + (int)(f - nums);
+        else if ((f = strchr(shifted, c))) code = 2 + (int)(f - shifted), up = 1;
+        else
+            for (size_t k = 0; k < sizeof extra / sizeof extra[0]; k++)
+                if (extra[k].c == c) code = extra[k].code, up = extra[k].shift;
+        if (code) input_key(code, up);
+    }
+}
+static void input_move(int x, int y) {
+    for (int i = 0; i < 1500; i++) {
+        int px = -1, py = -1;
+        if (trilith_vm_pointer(&px, &py) != 0) break;
+        int dx = x - px, dy = y - py;
+        if (abs(dx) < 3 && abs(dy) < 3) break;
+        trilith_vm_mouse_move(dx > 16 ? 16 : dx < -16 ? -16 : dx, dy > 16 ? 16 : dy < -16 ? -16 : dy);
+        usleep(30000);
+    }
+}
+static void *input_thread(void *unused) {
+    (void)unused;
+    long at = 0;
+    for (;;) {
+        FILE *f = fopen(input_path, "r");
+        char line[512];
+        if (!f) { usleep(500000); continue; }
+        fseek(f, 0, SEEK_END);
+        if (ftell(f) < at) at = 0; /* emptied at a new boot */
+        fseek(f, at, SEEK_SET);
+        while (fgets(line, sizeof line, f) && strchr(line, '\n')) {
+            at = ftell(f);
+            line[strcspn(line, "\n")] = 0;
+            int x, y, px = -1, py = -1;
+            if (sscanf(line, "click %d %d", &x, &y) == 2) {
+                input_move(x, y);
+                trilith_vm_mouse_button(0, 1), usleep(120000), trilith_vm_mouse_button(0, 0);
+            } else if (sscanf(line, "move %d %d", &x, &y) == 2) input_move(x, y);
+            else if (sscanf(line, "key %d", &x) == 1) input_key(x, 0);
+            else if (!strncmp(line, "type ", 5)) input_type(line + 5);
+            else if (sscanf(line, "wait %d", &x) == 1) sleep((unsigned)x);
+            trilith_vm_pointer(&px, &py);
+            __android_log_print(ANDROID_LOG_INFO, "Trilith", "input: %s (pointer at %d, %d)", line, px, py);
+        }
+        fclose(f);
+        usleep(300000);
+    }
+    return NULL;
+}
+
+extern int hv_pvg_vulkan_present_rgba(uint8_t *dst, int dst_stride, int dst_w, int dst_h, uint64_t *generation, int *out_w, int *out_h);
+
+static void copy_bgra_to_rgba(const uint8_t *px, int w, int h, int src_stride, void *dst_bits, int dst_stride) {
+#ifdef __aarch64__
+    const uint8x16_t alpha = vdupq_n_u8(255);
+#endif
+    for (int y = 0; y < h; y++) {
+        const uint8_t *src = px + (size_t)y * src_stride;
+        uint8_t *dst = (uint8_t *)dst_bits + (size_t)y * dst_stride;
+        int x = 0;
+#ifdef __aarch64__
+        for (; x + 16 <= w; x += 16) {
+            uint8x16x4_t bgra = vld4q_u8(src + x * 4);
+            uint8x16x4_t rgba = {{bgra.val[2], bgra.val[1], bgra.val[0], alpha}};
+            vst4q_u8(dst + x * 4, rgba);
+        }
+#endif
+        for (; x < w; x++) {
+            dst[x * 4 + 0] = src[x * 4 + 2];
+            dst[x * 4 + 1] = src[x * 4 + 1];
+            dst[x * 4 + 2] = src[x * 4 + 0];
+            dst[x * 4 + 3] = 255;
+        }
+    }
+}
+
+/* Fill a reusable RGBA_8888 Bitmap directly with NEON BGRA->RGBA conversion, avoiding IntArray churn. */
+JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_fillFrame(JNIEnv *env, jclass cls, jobject jbitmap, jlong previous_generation,
+                                                                jintArray jdims) {
+    (void)cls;
+    static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
+    const uint8_t *px;
+    int w, h, stride;
+    uint64_t generation = (uint64_t)previous_generation;
+    pthread_mutex_lock(&display_lock);
+    int result = trilith_vm_boot_display_since(&px, &w, &h, &stride, &generation);
+    pthread_mutex_unlock(&display_lock);
+    if (result != 0) return 0;
+    AndroidBitmapInfo info;
+    if (!jbitmap || w <= 0 || h <= 0 || w > 8192 || h > 8192 ||
+        AndroidBitmap_getInfo(env, jbitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+        (int)info.width != w || (int)info.height != h || info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) {
+        if (jdims && (*env)->GetArrayLength(env, jdims) >= 2) {
+            jint dims[2] = {w, h};
+            (*env)->SetIntArrayRegion(env, jdims, 0, 2, dims);
+        }
+        trilith_vm_free_display(px);
+        return -1;
+    }
+    void *bmp_pixels = NULL;
+    int locked = AndroidBitmap_lockPixels(env, jbitmap, &bmp_pixels) == ANDROID_BITMAP_RESULT_SUCCESS;
+    if (locked) {
+        if (bmp_pixels) copy_bgra_to_rgba(px, w, h, stride, bmp_pixels, (int)info.stride);
+        AndroidBitmap_unlockPixels(env, jbitmap);
+    }
+    trilith_vm_free_display(px);
+    return locked && bmp_pixels ? (jlong)generation : 0;
+}
+
+/* Present directly into a SurfaceView's ANativeWindow buffer, bypassing Bitmap/HWUI uploads. */
+JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_presentSurface(JNIEnv *env, jclass cls, jobject jsurface,
+                                                                     jlong previous_generation, jintArray jdims) {
+    (void)cls;
+    if (!jsurface) return 0;
+    ANativeWindow *win = ANativeWindow_fromSurface(env, jsurface);
+    if (!win) return 0;
+    int vw = 0, vh = 0;
+    uint64_t gen = (uint64_t)previous_generation;
+    int pr = hv_pvg_vulkan_present_rgba(NULL, 0, 0, 0, &gen, &vw, &vh);
+    if (pr == 1) {
+        ANativeWindow_release(win);
+        return 0;
+    }
+    if (pr == -2 && vw > 0 && vh > 0) {
+        if (ANativeWindow_getWidth(win) != vw || ANativeWindow_getHeight(win) != vh ||
+            ANativeWindow_getFormat(win) != WINDOW_FORMAT_RGBA_8888) {
+            if (ANativeWindow_setBuffersGeometry(win, vw, vh, WINDOW_FORMAT_RGBA_8888) != 0) {
+                ANativeWindow_release(win);
+                return 0;
+            }
+        }
+        ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
+        ANativeWindow_Buffer buf;
+        if (ANativeWindow_lock(win, &buf, NULL) == 0) {
+            int cw = vw, ch = vh;
+            pr = hv_pvg_vulkan_present_rgba((uint8_t *)buf.bits, buf.stride * 4, buf.width, buf.height, &gen, &cw, &ch);
+            if (pr == 0 && jdims && (*env)->GetArrayLength(env, jdims) >= 2) {
+                jint dims[2] = {cw, ch};
+                (*env)->SetIntArrayRegion(env, jdims, 0, 2, dims);
+            }
+            ANativeWindow_unlockAndPost(win);
+            ANativeWindow_release(win);
+            return pr == 0 ? (jlong)gen : 0;
+        }
+        ANativeWindow_release(win);
+        return 0;
+    }
+    if (pr == -1) {
+        static pthread_mutex_t boot_display_lock = PTHREAD_MUTEX_INITIALIZER;
+        const uint8_t *px = NULL;
+        int w = 0, h = 0, stride = 0;
+        uint64_t bgen = (uint64_t)previous_generation;
+        pthread_mutex_lock(&boot_display_lock);
+        int result = trilith_vm_boot_display_since(&px, &w, &h, &stride, &bgen);
+        pthread_mutex_unlock(&boot_display_lock);
+        if (result == 0 && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+            if (ANativeWindow_getWidth(win) != w || ANativeWindow_getHeight(win) != h ||
+                ANativeWindow_getFormat(win) != WINDOW_FORMAT_RGBA_8888) {
+                ANativeWindow_setBuffersGeometry(win, w, h, WINDOW_FORMAT_RGBA_8888);
+            }
+            ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
+            ANativeWindow_Buffer buf;
+            if (ANativeWindow_lock(win, &buf, NULL) == 0) {
+                int cw = w < buf.width ? w : buf.width;
+                int ch = h < buf.height ? h : buf.height;
+                copy_bgra_to_rgba(px, cw, ch, stride, buf.bits, buf.stride * 4);
+                ANativeWindow_unlockAndPost(win);
+                if (jdims && (*env)->GetArrayLength(env, jdims) >= 2) {
+                    jint dims[2] = {w, h};
+                    (*env)->SetIntArrayRegion(env, jdims, 0, 2, dims);
+                }
+                trilith_vm_free_display(px);
+                ANativeWindow_release(win);
+                return (jlong)bgen;
+            }
+            trilith_vm_free_display(px);
+        }
+    }
+    ANativeWindow_release(win);
+    return 0;
+}
+
+/* ---- Input: the Mac's Magic Trackpad 2, its mouse buttons and its keyboard (trilith-vm.h) ---- */
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_mouseMove(JNIEnv *env, jclass cls, jint dx, jint dy) {
+    (void)env, (void)cls;
+    trilith_vm_mouse_move(dx, dy);
+}
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_mouseScroll(JNIEnv *env, jclass cls, jint dx, jint dy) {
+    (void)env, (void)cls;
+    trilith_vm_mouse_scroll(dx, dy);
+}
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_touch(JNIEnv *env, jclass cls, jint finger, jint phase, jint x, jint y,
+                                                                    jint ts) {
+    (void)env, (void)cls;
+    trilith_vm_touch(finger, phase, x, y, (uint32_t)ts);
+}
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_touchFrame(JNIEnv *env, jclass cls, jint ts) {
+    (void)env, (void)cls;
+    trilith_vm_touch_frame((uint32_t)ts);
+}
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_mouseButton(JNIEnv *env, jclass cls, jint button, jboolean down) {
+    (void)env, (void)cls;
+    trilith_vm_mouse_button(button, down ? 1 : 0);
+}
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_key(JNIEnv *env, jclass cls, jint code, jboolean down) {
+    (void)env, (void)cls;
+    trilith_vm_key((uint16_t)code, down ? 1 : 0);
+}

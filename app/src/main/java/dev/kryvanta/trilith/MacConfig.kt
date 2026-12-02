@@ -1,0 +1,232 @@
+// Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
+package dev.kryvanta.trilith
+
+import android.app.ActivityManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+/** Per-Mac hardware settings backed by the files trilith_jni.c reads inside files/macs/<name>/. */
+class MacConfig(private val context: Context, val dir: File) {
+    data class Resolution(val w: Int, val h: Int, val label: String)
+
+    val id: String get() = dir.name
+    val displayName: String
+        get() = runCatching { File(dir, "name.txt").readText().trim() }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: if (id == "sequoia") "Mac" else id.replaceFirstChar { it.uppercase() }
+    val osTitle: String
+        get() = runCatching { File(dir, "os-name").readText().trim() }.getOrNull()
+            ?.takeIf { it.isNotEmpty() } ?: "macOS Sequoia"
+    val diskFile: File get() = File(dir, "disk.img")
+    val previewFile: File get() = File(dir, "preview.jpg")
+    val hasDisk: Boolean get() = diskFile.exists()
+
+    fun shaderCount(): Int {
+        val spirvDir = File(context.filesDir, "spirv")
+        return spirvDir.listFiles { f -> f.name.endsWith(".spv") }?.size ?: 0
+    }
+
+    fun ramMb(): Int {
+        readInt("ram-mb")?.takeIf { it in 1024..16384 }?.let { return it }
+        val info = ActivityManager.MemoryInfo()
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+        val totalMb = (info.totalMem shr 20).toInt()
+        return if (totalMb <= 8500) 3072 else 4096
+    }
+
+    fun setRamMb(mb: Int) {
+        writeText("ram-mb", mb.toString())
+    }
+
+    fun cpus(): Int = (readInt("cpus") ?: 4).coerceIn(1, 8)
+
+    fun setCpus(count: Int) {
+        writeText("cpus", count.coerceIn(1, 8).toString())
+    }
+
+    fun displaySize(): Pair<Int, Int> {
+        val raw = runCatching { File(dir, "display-size").readText().trim() }.getOrNull()
+        if (raw != null) {
+            val parts = raw.split(Regex("\\s+"))
+            if (parts.size >= 2) {
+                val w = parts[0].toIntOrNull()
+                val h = parts[1].toIntOrNull()
+                if (w != null && h != null && w in 640..3840 && h in 480..2160) {
+                    return w to h
+                }
+            }
+        }
+        return 1280 to 720
+    }
+
+    fun setDisplaySize(w: Int, h: Int) {
+        writeText("display-size", "$w $h")
+    }
+
+    fun refreshHz(): Int = (readInt("refresh-hz") ?: 24).coerceIn(15, 120)
+
+    fun setRefreshHz(hz: Int) {
+        writeText("refresh-hz", hz.coerceIn(15, 120).toString())
+    }
+
+    fun soundEnabled(): Boolean = !File(dir, "no-sound").exists()
+
+    fun setSoundEnabled(enabled: Boolean) {
+        val flag = File(dir, "no-sound")
+        runCatching {
+            if (enabled) flag.delete()
+            else {
+                dir.mkdirs()
+                flag.writeText("1\n")
+            }
+        }
+    }
+
+    fun diskUsageText(): String {
+        if (!hasDisk) return "Not installed"
+        val bytes = diskFile.length()
+        if (bytes <= 0L) return "0 GB"
+        val gb = bytes / (1024.0 * 1024.0 * 1024.0)
+        return String.format(Locale.US, "%.1f GB", gb)
+    }
+
+    fun markUsedNow() {
+        prefs(context).edit().putLong("last_used_$id", System.currentTimeMillis()).apply()
+    }
+
+    fun lastUsedText(): String {
+        val ts = prefs(context).getLong("last_used_$id", 0L)
+        if (ts <= 0L) return "Never"
+        val cal = Calendar.getInstance()
+        val target = Calendar.getInstance().apply { timeInMillis = ts }
+        if (cal.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            cal.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
+        ) return "Today"
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        if (cal.get(Calendar.YEAR) == target.get(Calendar.YEAR) &&
+            cal.get(Calendar.DAY_OF_YEAR) == target.get(Calendar.DAY_OF_YEAR)
+        ) return "Yesterday"
+        return SimpleDateFormat("MMM d", Locale.US).format(Date(ts))
+    }
+
+    fun summaryLine(): String {
+        val (w, h) = displaySize()
+        val ramGb = ramMb() / 1024.0
+        val ramLabel = if (ramGb % 1.0 == 0.0) "${ramGb.toInt()} GB" else String.format(Locale.US, "%.1f GB", ramGb)
+        return "$osTitle · $ramLabel · ${cpus()} CPUs · ${w}×${h}"
+    }
+
+    fun loadPreview(): Bitmap? = runCatching {
+        if (previewFile.exists()) BitmapFactory.decodeFile(previewFile.path) else null
+    }.getOrNull()
+
+    fun savePreview(src: Bitmap) {
+        if (src.width <= 0 || src.height <= 0) return
+        val targetW = 640
+        val targetH = ((targetW.toFloat() / src.width) * src.height).toInt().coerceAtLeast(1)
+        val scaled = if (src.width > targetW) Bitmap.createScaledBitmap(src, targetW, targetH, true) else src
+        runCatching {
+            dir.mkdirs()
+            val tmp = File(dir, "preview.jpg.tmp")
+            FileOutputStream(tmp).use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+            }
+            tmp.renameTo(previewFile)
+        }
+        if (scaled !== src) scaled.recycle()
+    }
+
+    private fun readInt(name: String): Int? =
+        runCatching { File(dir, name).readText().trim().toInt() }.getOrNull()
+
+    private fun writeText(name: String, content: String) {
+        runCatching {
+            dir.mkdirs()
+            File(dir, name).writeText("$content\n")
+        }
+    }
+
+    companion object {
+        val RAM_OPTIONS = listOf(2048, 3072, 4096, 6144)
+        val CPU_OPTIONS = listOf(2, 4, 6)
+        val HZ_OPTIONS = listOf(24, 30, 60)
+        val DISPLAY_OPTIONS = listOf(
+            Resolution(1024, 640, "1024×640"),
+            Resolution(1280, 720, "1280×720"),
+            Resolution(1280, 800, "1280×800"),
+            Resolution(1440, 900, "1440×900"),
+            Resolution(1920, 1080, "1920×1080")
+        )
+
+        private val shaderSyncLock = Any()
+
+        /**
+         * Unpacks any bundled SPIR-V shaders from APK assets (`assets/spirv/`) and any user-dropped
+         * shaders in `externalFilesDir/spirv/` into `files/spirv/` so Vulkan GPU acceleration works
+         * immediately on any device without requiring an ADB push.
+         */
+        fun syncBundledShaders(context: Context): Int = synchronized(shaderSyncLock) {
+            val spirvDir = File(context.filesDir, "spirv").apply { mkdirs() }
+            runCatching {
+                val assetNames = context.assets.list("spirv")
+                    ?.filter { it.endsWith(".spv") || it.endsWith(".refl") }
+                    .orEmpty()
+                if (assetNames.isNotEmpty()) {
+                    val pkgInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+                    @Suppress("DEPRECATION")
+                    val stamp = "${pkgInfo.lastUpdateTime}:${assetNames.size}"
+                    val stampFile = File(spirvDir, ".bundled-stamp")
+                    val existingSpv = spirvDir.listFiles { f -> f.name.endsWith(".spv") }?.size ?: 0
+                    val expectedSpv = assetNames.count { it.endsWith(".spv") }
+                    if (!stampFile.exists() || stampFile.readText().trim() != stamp || existingSpv < expectedSpv) {
+                        for (name in assetNames) {
+                            val dst = File(spirvDir, name)
+                            context.assets.open("spirv/$name").use { input ->
+                                FileOutputStream(dst).use { out -> input.copyTo(out) }
+                            }
+                        }
+                        File(spirvDir, "pipeline-cache.bin").delete()
+                        stampFile.writeText("$stamp\n")
+                    }
+                }
+            }
+            runCatching {
+                val extSpirv = context.getExternalFilesDir(null)?.let { File(it, "spirv") }
+                val dropped = extSpirv?.listFiles { f -> f.isFile && (f.name.endsWith(".spv") || f.name.endsWith(".refl")) }.orEmpty()
+                if (dropped.isNotEmpty()) {
+                    for (src in dropped) {
+                        src.copyTo(File(spirvDir, src.name), overwrite = true)
+                    }
+                }
+            }
+            spirvDir.listFiles { f -> f.name.endsWith(".spv") }?.size ?: 0
+        }
+
+        private fun prefs(context: Context) =
+            context.getSharedPreferences("trilith_mac_prefs", Context.MODE_PRIVATE)
+
+        fun listMacs(context: Context): List<MacConfig> {
+            val root = File(context.filesDir, "macs")
+            val dirs = root.listFiles { f -> f.isDirectory && File(f, "disk.img").exists() }?.sortedBy { it.name }.orEmpty()
+            return if (dirs.isEmpty()) listOf(MacConfig(context, File(root, "sequoia")))
+            else dirs.map { MacConfig(context, it) }
+        }
+
+        fun selected(context: Context): MacConfig {
+            val all = listMacs(context)
+            val savedId = prefs(context).getString("selected_mac", null)
+            return all.firstOrNull { it.id == savedId } ?: all.first()
+        }
+
+        fun select(context: Context, id: String) {
+            prefs(context).edit().putString("selected_mac", id).apply()
+        }
+    }
+}

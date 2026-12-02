@@ -1,0 +1,52 @@
+name: Build
+
+# Builds the debug APK only when triggered manually (Actions > Build > Run workflow).
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install NDK and CMake
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;29.0.14206865" "cmake;3.22.1" >/dev/null
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Fetch ARM64 build dependencies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=trilith-build-deps-arm64.tar.gz
+          gh release download build-deps -p "$asset" --dir "$RUNNER_TEMP"
+          printf '%s  %s\n' '7a053d269095e4874f3385ddae02090b7ed268651904132a76d2f3b304beadfc' "$RUNNER_TEMP/$asset" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP"
+          mkdir -p scratch/llvm-spirv-android
+          cp -a "$RUNNER_TEMP/llvm-spirv-android/." scratch/llvm-spirv-android/
+
+      - name: Build debug APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Trilith-${{ github.sha }}
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
