@@ -63,10 +63,8 @@ size_t trilith_ios_available_memory(void) { return os_proc_available_memory(); }
 /* host/prof_ios.c samples threads with Mach calls; not on Android yet. */
 void hv_prof_ios_start(void) {}
 
-/* ---- The guest's CPU threads on the phone's big cores ----
-   Phones mix big and little cores (the Snapdragon 8 Gen 2: one X3, four A715/A710, three A510); a guest CPU
-   on an A510 runs at about half the speed. The engine calls hv_prof_register on each thread that runs guest code
-   (host/vm.c), so that is where the thread is pinned. TRILITH_ANY_CORE=1: no pinning. */
+/* The engine calls hv_prof_register on each guest CPU thread. Android normally
+   schedules these freely; TRILITH_PIN_BIG_CORES=1 enables performance testing. */
 extern void (*hv_prof_register)(void);
 extern void trilith_pin_big_cores(void);
 

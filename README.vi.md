@@ -17,6 +17,8 @@
 
 Kết nối màn hình ngoài trước khi khởi động macOS. Trilith dùng chế độ đang hoạt động do Android báo, trong giới hạn 3840×2160, và giữ cấu hình đã lưu cho phiên chỉ dùng điện thoại. Nếu cắm màn hình giữa phiên, khởi động lại máy ảo để đổi độ phân giải.
 
+Máy Mac ảo mới mặc định dùng hai lõi CPU để giảm nhiệt khi chạy lâu. Máy đã tạo giữ thiết lập CPU hiện có; có thể đổi trong Settings rồi khởi động lại máy ảo để áp dụng.
+
 ## Build và cài đặt
 
 Cần JDK 17, Android SDK 35 và NDK `29.0.14206865`. Ứng dụng yêu cầu thiết bị ARM 64-bit chạy Android 10 trở lên. Galaxy Z Flip5 là thiết bị kiểm thử chính.

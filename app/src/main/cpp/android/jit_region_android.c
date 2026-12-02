@@ -22,8 +22,10 @@
 #include <unistd.h>
 
 void trilith_pin_big_cores(void) {
-    const char *any = getenv("TRILITH_ANY_CORE");
-    if (any && *any == '1') return;
+    /* Let Android balance sustained VM work across cores as the phone warms up.
+       Pinning remains available for short performance experiments. */
+    const char *pin = getenv("TRILITH_PIN_BIG_CORES");
+    if (!pin || *pin != '1') return;
     int cap[64], max = 0, n = 0;
     for (; n < 64; n++) {
         char path[96];

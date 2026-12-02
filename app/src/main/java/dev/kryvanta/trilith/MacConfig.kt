@@ -45,7 +45,7 @@ class MacConfig(private val context: Context, val dir: File) {
         writeText("ram-mb", mb.toString())
     }
 
-    fun cpus(): Int = (readInt("cpus") ?: 4).coerceIn(1, 8)
+    fun cpus(): Int = (readInt("cpus") ?: 2).coerceIn(1, 8)
 
     fun setCpus(count: Int) {
         writeText("cpus", count.coerceIn(1, 8).toString())

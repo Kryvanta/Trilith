@@ -17,6 +17,8 @@
 
 Connect the external display before starting macOS. Trilith uses the active mode reported by Android, up to 3840×2160, and keeps the saved mode for phone-only sessions. Reboot the virtual Mac to adopt a display connected during a session.
 
+New virtual Macs default to two CPU cores to reduce sustained heat. Existing Macs keep their saved CPU setting; change it in Settings and reboot the virtual Mac to apply it.
+
 ## Build and install
 
 Use JDK 17, Android SDK 35 and NDK `29.0.14206865`. The app requires a 64-bit ARM device running Android 10 or later. The Z Flip5 is the primary test device.
