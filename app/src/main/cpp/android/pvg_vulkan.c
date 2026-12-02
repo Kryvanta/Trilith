@@ -318,6 +318,7 @@ typedef struct HvVulkan {
     char last_scanout_pipe[128];
     /* counters */
     uint64_t screen_syncs;
+    uint64_t screen_sync_mapping, screen_sync_gen;
     /* a swapped frame the checks in capture_scanout held back: shown anyway once nothing newer came for a while, or a
        page that stops changing (Setup Assistant after a slide) stays on the frame before it */
     uint64_t held_mapping, held_ms, held_shown;
@@ -904,6 +905,24 @@ static uint64_t surface_hash(HvVulkan *v, Surf *s) {
     return h;
 }
 
+/* Different IOSurfaces can share their first page. Only copy between
+   mappings when their entire backing and row layout agree. */
+static int same_surface_backing(HvVulkan *v, const Surf *a, const Surf *b) {
+    if (a->unmapped || b->unmapped || !a->first_phys || a->first_phys != b->first_phys ||
+        a->length != b->length || (a->plane == b->plane && a->row != b->row)) return 0;
+    const uint8_t *ad = hv_pvg_lite_surface(v->lite, (uint32_t)a->mapping);
+    const uint8_t *bd = hv_pvg_lite_surface(v->lite, (uint32_t)b->mapping);
+    if (!ad || !bd) return 0;
+    uint32_t alist, blist;
+    memcpy(&alist, ad, sizeof alist);
+    memcpy(&blist, bd, sizeof blist);
+    if (!(alist & blist & 1)) return 0;
+    size_t bytes = (a->length >> 14) * sizeof(uint32_t);
+    const void *ap = hv_pvg_lite_phys(v->lite, (uint64_t)(alist & ~1u) << 12, bytes);
+    const void *bp = hv_pvg_lite_phys(v->lite, (uint64_t)(blist & ~1u) << 12, bytes);
+    return ap && bp && memcmp(ap, bp, bytes) == 0;
+}
+
 static Surf *surface_plane(HvVulkan *v, uint64_t mapping, uint16_t plane) {
     for (Surf *s = v->surfaces; s; s = s->next)
         if (s->mapping == mapping && s->plane == plane) return s;
@@ -969,11 +988,7 @@ static Surf *surface_plane(HvVulkan *v, uint64_t mapping, uint16_t plane) {
             for (Surf *other = v->surfaces; other; other = other->next) {
                 if (other == s || other->plane != s->plane || other->fourcc != s->fourcc ||
                     other->w != s->w || other->h != s->h || other->first != s->first) continue;
-                const uint8_t *od = hv_pvg_lite_surface(v->lite, (uint32_t)other->mapping);
-                uint32_t olist = 0;
-                if (od) memcpy(&olist, od, 4);
-                const uint32_t *opages = (olist & 1) ? hv_pvg_lite_phys(v->lite, (uint64_t)(olist & ~1u) << 12, 4) : NULL;
-                if (opages && (opages[0] & ~1u) == first_phys) {
+                if (same_surface_backing(v, s, other)) {
                     static int told_alias;
                     if (told_alias++ < 16)
                         say(v, "surface %llu shares physical page %x with surface %llu (%ux%u fourcc %08x plane %u)",
@@ -1201,7 +1216,7 @@ static int surface_upload(HvVulkan *v, Surf *s) {
 static void invalidate_surface_aliases(HvVulkan *v, Surf *src) {
     if (!src || !src->first_phys) return;
     for (Surf *other = v->surfaces; other; other = other->next) {
-        if (other == src || other->first_phys != src->first_phys) continue;
+        if (other == src || !same_surface_backing(v, src, other)) continue;
         if (other->plane == SURFACE_X420_RGB ||
             (other->plane == src->plane && other->fourcc == src->fourcc &&
              other->w == src->w && other->h == src->h && other->first == src->first)) {
@@ -2210,7 +2225,10 @@ static void begin_pass(HvVulkan *v, State *s, const uint8_t *p, uint32_t size, u
             t->surf->drawn = 1, t->surf->gpu_owned = 1, t->surf->gpu_gen++;
             if (video_plane_needs_writeback(t->surf) || (task != 2 && t->surf->bpp < 4))
                 t->surf->writeback_needed = 1;
-        } else if (t->surf && loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) t->surf->gpu_gen++;
+        } else if (t->surf && loadOp == VK_ATTACHMENT_LOAD_OP_CLEAR) {
+            t->surf->gpu_owned = 1;
+            t->surf->gpu_gen++;
+        }
         t->gpu_wrote = 1; /* (a texture over a buffer: its image is now newer than the buffer) */
         uint32_t w = mip_extent(t->w, level), h = mip_extent(t->h, level);
         if (w < s->width) s->width = w;
@@ -2260,6 +2278,7 @@ static void begin_pass(HvVulkan *v, State *s, const uint8_t *p, uint32_t size, u
             a->clearValue.depthStencil.depth = (float)cd, s->depth_format = t->format;
         }
         t->gpu_wrote = 1;
+        if (!n) s->samples = t->samples;
         if (t->w < s->width) s->width = t->w;
         if (t->h < s->height) s->height = t->h;
     }
@@ -2479,14 +2498,9 @@ static void copy_targets(HvVulkan *v, State *s, uint32_t mask, uint32_t full_mas
         v->dest_bytes += (uint64_t)r.extent.width * r.extent.height * format_bytes(t->surf ? t->surf->format : t->format);
     }
     if (paused) {
-        VkMemoryBarrier mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-                              .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                              .dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                                               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT};
-        vkCmdPipelineBarrier(v->cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                             0, 1, &mb, 0, NULL, 0, NULL);
+        /* The resumed pass loads color, depth and stencil from the previous
+           rendering instance, as well as sampling the new feedback copy. */
+        barrier(v);
         rendering_resume(v);
     }
 }
@@ -2919,7 +2933,11 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
         const MtldAttachment *a = i < pp->d.nattachments ? &pp->d.attachments[i] : NULL;
         if (writes_image || (a && a->pixel_format && a->write_mask)) {
             s->rt_dirty[i] = 1;
-            if (s->rt[i] && s->rt[i]->surf) s->rt[i]->surf->gpu_gen++;
+            if (s->rt[i] && s->rt[i]->surf) {
+                Surf *sf = s->rt[i]->surf;
+                sf->gpu_owned = 1;
+                sf->gpu_gen++;
+            }
             if (s->dest_is_zero[i]) {
                 s->dest_view[i] = VK_NULL_HANDLE;
                 s->dest_is_zero[i] = 0;
@@ -3425,7 +3443,8 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
             }
             if (flags & 2) o->guest_stale = 1;
         }
-        else if (o->kind == 2 && o->surf && (!o->surf->gpu_owned || (res[i * 2 + 1] & 1) || o->host_stale)) {
+        else if (o->kind == 2 && o->surf && ((res[i * 2 + 1] & 1) || o->host_stale ||
+                                           (!o->surf->gpu_owned && o->surf->checked_exec != v->exec_serial))) {
             if (o->host_stale) o->surf->uploaded = 0, o->host_stale = 0;
             /* a surface the CPU draws (window backing stores, glyph caches): to the GPU when its bytes changed.
                One the GPU drew too is checked when the guest says it wrote it: AppKit draws a window's
@@ -3619,9 +3638,10 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
     for (Surf *sf = v->surfaces; sf; sf = sf->next) {
         if (!sf->drawn || !sf->first_phys || sf->bpp < 4 || !sf->image) continue;
         for (Surf *other = v->surfaces; other; other = other->next) {
-            if (other == sf || other->unmapped || other->first_phys != sf->first_phys) continue;
+            if (other == sf || other->drawn || other->unmapped || other->first_phys != sf->first_phys) continue;
             if (other->plane == sf->plane && other->fourcc == sf->fourcc && other->w == sf->w &&
-                other->h == sf->h && other->first == sf->first && other->image && other->format == sf->format) {
+                other->h == sf->h && other->first == sf->first && other->image && other->format == sf->format &&
+                same_surface_backing(v, sf, other)) {
                 if (!alias_copied) barrier(v), alias_copied = 1;
                 VkImageCopy ic = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                                   .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -4199,7 +4219,6 @@ static void capture_scanout(HvVulkan *v, Surf *sf) {
     } else if (readback_to(v, sf, target->buffer) != VK_SUCCESS) return;
     const uint8_t *pixels = target->map;
     uint32_t lit[4] = {0}, detail = 0, hash = 2166136261u;
-    uint32_t noisy[4] = {0}, adjacent[4] = {0};
     uint32_t total_lit = 0, total_lit_noisy = 0;
     uint32_t total_lit4 = 0, total_lit_noisy4 = 0;
     if (out_bpp == 8) pthread_once(&display_half_once, init_display_half);
@@ -4232,8 +4251,6 @@ static void capture_scanout(HvVulkan *v, Surf *sf) {
                     total_lit++;
                     if (jumps >= 2) total_lit_noisy++;
                 }
-                noisy[band] += jumps >= 2;
-                adjacent[band]++;
             }
             if (x + 4 < sf->w) {
                 int jumps4 = 0;
@@ -4279,14 +4296,12 @@ static void capture_scanout(HvVulkan *v, Surf *sf) {
     /* Hold briefly when a scanout loses most detail or drops a populated region. */
     /* A dense field of high-contrast, one-pixel colour jumps is an invalid
        scanout. Keep presenting the previous good frame during these bursts. */
-    unsigned noisy_bands = 0;
-    for (unsigned band = 0; band < 4; band++)
-        noisy_bands += adjacent[band] && noisy[band] * 5 > adjacent[band];
     int block_noise = total_lit >= 64 && total_lit4 >= 64 &&
                       total_lit_noisy * 20 > total_lit * 7 &&
                       total_lit_noisy4 * 5 > total_lit4 * 3;
-    int corrupted = noisy_bands >= 2 ||
-                    (total_lit >= 64 && total_lit_noisy * 20 > total_lit * 11) ||
+    /* Ordinary high-contrast text and controls can span multiple bands. Only
+       reject a frame when the lit pixels themselves show pervasive noise. */
+    int corrupted = (total_lit >= 64 && total_lit_noisy * 20 > total_lit * 11) ||
                     block_noise;
     if (corrupted) {
         static int told_noise;
@@ -4762,6 +4777,7 @@ static void sync_screen_buffers(HvVulkan *v, Surf *shown) {
         if (off) return;
     }
     shown->shown = 1, shown->gen_at_swap = shown->gpu_gen;
+    if (shown->mapping == v->screen_sync_mapping && shown->gpu_gen == v->screen_sync_gen) return;
     int was = -1;
     for (Surf *o = v->surfaces; o; o = o->next) {
         if (o == shown || !o->shown || !o->image || o->unmapped || o->w != shown->w || o->h != shown->h || o->format != shown->format)
@@ -4775,7 +4791,12 @@ static void sync_screen_buffers(HvVulkan *v, Surf *shown) {
         o->gpu_gen++, o->gen_at_swap = o->gpu_gen;
         v->screen_syncs++;
     }
-    if (was >= 0) barrier(v), oneshot_end(v, was);
+    if (was >= 0) {
+        barrier(v);
+        if (oneshot_end(v, was) != VK_SUCCESS) return;
+    }
+    v->screen_sync_mapping = shown->mapping;
+    v->screen_sync_gen = shown->gpu_gen;
 }
 
 static uint8_t half_byte(uint16_t h);
