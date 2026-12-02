@@ -72,6 +72,8 @@ typedef struct {
     uint32_t h_una;     /* oldest unacked host seq */
     uint32_t h_nxt;     /* next host seq to allocate */
     uint32_t g_wnd;     /* guest advertised window */
+    uint8_t g_wscale;   /* negotiated scale for windows after the SYN */
+    uint8_t g_has_wscale;
     uint8_t tx_buf[TCP_TX_CAP];
     uint32_t tx_len;
     uint8_t rx_buf[TCP_RX_CAP]; /* circular buffer indexed by (seq % TCP_RX_CAP) */
@@ -309,7 +311,7 @@ static void handle_udp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip,
 /* ---- TCP NAT ---- */
 static void send_tcp_seg(const TcpSlot *t, uint8_t flags, uint32_t seq, uint32_t ack, uint16_t wnd,
                          const uint8_t *payload, size_t plen, int with_mss) {
-    uint32_t opt_len = with_mss ? 4u : 0u;
+    uint32_t opt_len = with_mss ? (t->g_has_wscale ? 8u : 4u) : 0u;
     if (14 + 20 + 20 + opt_len + plen > MAX_FRAME) return;
     uint8_t pkt[MAX_FRAME];
     build_eth_ip(pkt, t->guest_mac, t->dst_ip, t->guest_ip, 6, (uint16_t)(20 + opt_len + plen));
@@ -324,6 +326,9 @@ static void send_tcp_seg(const TcpSlot *t, uint8_t flags, uint32_t seq, uint32_t
     wr16(tcp + 14, wnd);
     if (with_mss) {
         tcp[20] = 2; tcp[21] = 4; wr16(tcp + 22, TCP_MSS);
+        if (t->g_has_wscale) {
+            tcp[24] = 1; tcp[25] = 3; tcp[26] = 3; tcp[27] = 0; /* NOP, window scale 0 */
+        }
     }
     if (plen) memcpy(tcp + 20 + opt_len, payload, plen);
     wr16(tcp + 16, l4_csum(t->dst_ip, t->guest_ip, 6, tcp, 20 + opt_len + plen));
@@ -439,6 +444,20 @@ static void handle_tcp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip,
         slot->h_una = slot->h_iss;
         slot->h_nxt = slot->h_iss + 1;
         slot->g_wnd = wnd ? wnd : 65535;
+        /* Window scaling is negotiated in the SYN, but applies only to later windows.
+           macOS advertises a small unscaled window when opening Safari connections. */
+        for (uint32_t i = 20; i < doff;) {
+            uint8_t kind = tcp[i++];
+            if (kind == 0) break;
+            if (kind == 1) continue;
+            if (i >= doff || tcp[i] < 2 || tcp[i] - 1u > doff - i) break;
+            uint8_t opt_len = tcp[i++];
+            if (kind == 3 && opt_len == 3) {
+                slot->g_has_wscale = 1;
+                slot->g_wscale = tcp[i] > 14 ? 14 : tcp[i];
+            }
+            i += opt_len - 2;
+        }
         slot->last_ms = now;
         slot->last_rx_tx_ms = now;
         if (cr == 0) {
@@ -451,7 +470,7 @@ static void handle_tcp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip,
     }
     if (!slot) return;
     slot->last_ms = now;
-    slot->g_wnd = wnd;
+    slot->g_wnd = (uint32_t)wnd << slot->g_wscale;
     if (flags & 0x10 /* ACK */) {
         int32_t diff = (int32_t)(ack - slot->h_una);
         int32_t max_ack = (int32_t)(slot->h_nxt - slot->h_una);
@@ -550,6 +569,9 @@ static void *net_worker(void *unused) {
             short ev = 0;
             if (t->state == TCP_SYN_SENT || t->tx_len > 0) ev |= POLLOUT;
             if (!t->host_eof && t->rx_len < TCP_RX_CAP - TCP_MSS) ev |= POLLIN;
+            /* poll reports HUP even with no events requested. Wait for the
+               guest to drain buffered data before polling this socket again. */
+            if (!ev) continue;
             pfds[nfds] = (struct pollfd){t->fd, ev, 0};
             pmap_kind[nfds] = 2; pmap_idx[nfds] = i; nfds++;
         }
