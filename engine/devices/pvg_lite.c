@@ -93,6 +93,8 @@ struct HvPvgLite {
     _Atomic uint64_t vblanks;        /* refresh events sent (HV_PVG_VBLANK) */
     _Atomic uint64_t vblanks_untaken; /* refresh ticks with an event still pending */
     uint64_t last_vblank_irq;
+    uint64_t vblank_period, next_vblank;
+    uint32_t refresh_hz;
 };
 
 /* What the guest's GetDeviceInfo asks for: key, value pairs, as the framework
@@ -191,11 +193,7 @@ static void display_set_page(HvPvgLite *p, uint64_t pa) {
     PUTF(0x28, (float)height_mm);
     PUT32(0x208, 1); /* one mode: */
     PUT32(0x210, display_h << 16 | display_w);
-    {   /* m4 fork: 120 Hz on ProMotion (HV_HZ), so WindowServer animates at the panel's rate */
-        const char *hz = getenv("HV_HZ");
-        uint32_t r = hz && atoi(hz) > 0 ? (uint32_t)atoi(hz) : 60;
-        PUT32(0x214, r << 16);
-    }
+    PUT32(0x214, p->refresh_hz << 16);
     PUTF(0xa10, 1.0f); /* identity colour matrix */
     PUTF(0xa24, 1.0f);
     PUTF(0xa38, 1.0f);
@@ -733,20 +731,12 @@ static void do_mapper(HvPvgLite *p) {
    something waits on the display's timing (a display link); without it a video wallpaper stops when nothing else
    draws. Sent at the mode's rate while asked for. */
 static void vblank(HvPvgLite *p) {
-    static int on = -1;
-    static uint64_t period, next;
-    if (on < 0) {
-        on = getenv("HV_PVG_VBLANK") && atoi(getenv("HV_PVG_VBLANK"));
-        const char *hz = getenv("HV_HZ");
-        uint64_t r = hz && atoi(hz) > 0 ? (uint64_t)atoi(hz) : 60;
-        period = 24000000ull / r; /* host counter ticks (24 MHz) */
-    }
-    if (!on) return;
+    if (!p->vblank_period) return;
     uint8_t *d = hv_pvg_lite_display_page(p);
     if (!d || !(__atomic_load_n((uint32_t *)(d + 0x104), __ATOMIC_ACQUIRE) & 8)) return;
     uint64_t now = mach_absolute_time();
-    if (now < next) return;
-    next = now + period;
+    if (now < p->next_vblank) return;
+    p->next_vblank = now + p->vblank_period;
     if (__atomic_fetch_or((uint32_t *)(d + 0x100), 8, __ATOMIC_ACQ_REL) & 8) {
         p->vblanks_untaken++;
         /* One event bit represents the pending refresh. Retry the interrupt
@@ -887,6 +877,10 @@ HvPvgLite *hv_pvg_lite_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_
     atomic_init(&p->swaps, 0);
     atomic_init(&p->vblanks, 0);
     atomic_init(&p->vblanks_untaken, 0);
+    const char *hz = getenv("HV_HZ"), *vblank_enabled = getenv("HV_PVG_VBLANK");
+    int refresh = hz ? atoi(hz) : 0;
+    p->refresh_hz = refresh > 0 && refresh <= 65535 ? (uint32_t)refresh : 60;
+    if (vblank_enabled && atoi(vblank_enabled)) p->vblank_period = 24000000ull / p->refresh_hz;
     p->m = m;
     p->gic = gic;
     p->gfx_irq = gfx_irq;
