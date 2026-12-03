@@ -9,6 +9,7 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
@@ -178,16 +179,16 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
-        window.statusBarColor = Desk.PAGE
-        window.navigationBarColor = Desk.PAGE
+        setBarColors(Desk.PAGE, Desk.PAGE)
 
         rootFrame = FrameLayout(this).apply {
             setBackgroundColor(Desk.PAGE)
             setOnApplyWindowInsetsListener { _, insets ->
-                insetTop = insets.systemWindowInsetTop
-                insetBottom = insets.systemWindowInsetBottom
-                insetLeft = insets.systemWindowInsetLeft
-                insetRight = insets.systemWindowInsetRight
+                val bars = systemInsets(insets)
+                insetTop = bars.top
+                insetBottom = bars.bottom
+                insetLeft = bars.left
+                insetRight = bars.right
                 applyInsetsAndLayout()
                 insets
             }
@@ -209,8 +210,6 @@ class MainActivity : Activity() {
 
         frameThread.start()
         frameHandler = Handler(frameThread.looper)
-        frameHandler.post(framePoll)
-        ui.post(refresh)
     }
 
     // ============================================================================================
@@ -247,7 +246,7 @@ class MainActivity : Activity() {
         hubNotice = TextView(this).apply {
             textSize = 13f
             setTextColor(Desk.BAD)
-            background = Desk.cardBg(this@MainActivity, 12f, Desk.BAD_BG, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.BAD_BG, Desk.HAIRLINE)
             setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
             visibility = View.GONE
         }
@@ -256,16 +255,17 @@ class MainActivity : Activity() {
         // Primary Machine Card
         val heroCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, 16f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
             setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
         }
 
         val previewFrame = FrameLayout(this).apply {
-            background = Desk.cardBg(this@MainActivity, 12f, Desk.PAGE, 0)
+            background = Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.PAGE, 0)
             clipToOutline = true
             outlineProvider = roundedOutline(dp(12f).toFloat())
             setOnClickListener {
-                if (TrilithCore.state() == 1) switchToScreen(Screen.SESSION)
+                val st = TrilithCore.state()
+                if (st == 1 || st == 3 || st == 4) onStartOrOpenSession()
                 else selectHubTab(HubTab.SETTINGS)
             }
         }
@@ -286,7 +286,7 @@ class MainActivity : Activity() {
             textSize = 11f
             typeface = Typeface.MONOSPACE
             setTextColor(Desk.TEXT)
-            background = Desk.cardBg(this@MainActivity, 8f, Desk.GLASS_BG, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_SMALL, Desk.GLASS_BG, Desk.HAIRLINE)
             setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
         }
         previewFrame.addView(previewImage, FrameLayout.LayoutParams(-1, -1))
@@ -304,7 +304,7 @@ class MainActivity : Activity() {
         // Machine Name + OS Subtitle
         macTitleView = TextView(this).apply {
             text = macConfig.displayName
-            textSize = 21f
+            textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
             maxLines = 1
@@ -347,7 +347,7 @@ class MainActivity : Activity() {
         val configSquareBtn = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER
             setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.SLIDERS, 19f, Desk.TEXT))
-            background = Desk.roundedRipple(this@MainActivity, 12f, Desk.RAISED, Desk.HAIRLINE)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
             contentDescription = "Configure VM"
             setOnClickListener { selectHubTab(HubTab.SETTINGS) }
         }
@@ -537,7 +537,7 @@ class MainActivity : Activity() {
         ) {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.cardBg(this@MainActivity, 22f, Desk.CARD, Desk.HAIRLINE)
+                background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
                 setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
             }
             card.addView(TextView(this).apply {
@@ -548,7 +548,7 @@ class MainActivity : Activity() {
             })
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                background = Desk.cardBg(this@MainActivity, 12f, Desk.PAGE, 0)
+                background = Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.PAGE, 0)
                 setPadding(dp(3f), dp(3f), dp(3f), dp(3f))
             }
             val pills = mutableListOf<Pair<T, TextView>>()
@@ -556,7 +556,7 @@ class MainActivity : Activity() {
                 val cur = selected()
                 for ((value, tv) in pills) {
                     val on = value == cur
-                    tv.background = if (on) Desk.cardBg(this, 10f, Desk.RAISED, Desk.HAIRLINE) else null
+                    tv.background = if (on) Desk.cardBg(this, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE) else null
                     tv.setTextColor(if (on) Desk.TEXT else Desk.DIM)
                 }
             }
@@ -587,13 +587,71 @@ class MainActivity : Activity() {
         }
 
         addHeading("Virtual Mac")
-        addSegmentedCard(
-            "Memory",
-            "Changes apply on next boot. Keep at 4 GB on 8 GB phones for best stability.",
-            MacConfig.RAM_OPTIONS.map { it to "${it / 1024} GB" },
-            { macConfig.ramMb() },
-            { macConfig.setRamMb(it) }
-        )
+        run {
+            val ramCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+                setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+            }
+            ramCard.addView(TextView(this).apply {
+                text = "Memory"
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Desk.TEXT)
+            })
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                background = Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.PAGE, 0)
+                setPadding(dp(3f), dp(3f), dp(3f), dp(3f))
+            }
+            val ramDeviceText = TextView(this).apply {
+                textSize = 12f
+                setTextColor(Desk.DIM)
+            }
+            val ramWarnText = TextView(this).apply {
+                textSize = 12f
+                visibility = View.GONE
+            }
+            val pills = mutableListOf<Pair<Int, TextView>>()
+            fun syncRamCard() {
+                val cur = macConfig.ramMb()
+                for ((value, tv) in pills) {
+                    val on = value == cur
+                    tv.background = if (on) Desk.cardBg(this, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE) else null
+                    tv.setTextColor(if (on) Desk.TEXT else Desk.DIM)
+                }
+                val check = macConfig.assessRam(cur)
+                ramDeviceText.text = "${check.summary}. Changes apply on next boot."
+                if (check.severity == MacConfig.RamSeverity.OK) {
+                    ramWarnText.visibility = View.GONE
+                } else {
+                    ramWarnText.text = check.detail
+                    ramWarnText.setTextColor(if (check.severity == MacConfig.RamSeverity.CRITICAL) Desk.BAD else Desk.WARN)
+                    ramWarnText.visibility = View.VISIBLE
+                }
+            }
+            MacConfig.RAM_OPTIONS.forEach { mb ->
+                val pill = TextView(this).apply {
+                    text = "${mb / 1024} GB"
+                    textSize = 13f
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setPadding(dp(4f), dp(8f), dp(4f), dp(8f))
+                    setOnClickListener {
+                        macConfig.setRamMb(mb)
+                        syncRamCard()
+                        refreshHubUi()
+                    }
+                }
+                pills.add(mb to pill)
+                row.addView(pill, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            syncRamCard()
+            ramCard.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
+            ramCard.addView(ramDeviceText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
+            ramCard.addView(ramWarnText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f) })
+            settingsContainer.addView(ramCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+        }
         addSegmentedCard(
             "CPUs",
             "Number of virtual ARM64 cores given to macOS.",
@@ -606,7 +664,7 @@ class MainActivity : Activity() {
         addHeading("Display")
         val dispCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, 22f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
             setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
         }
         dispCard.addView(TextView(this).apply {
@@ -621,7 +679,7 @@ class MainActivity : Activity() {
             val (cw, ch) = macConfig.displaySize()
             for ((res, tv) in dispViews) {
                 val on = res.w == cw && res.h == ch
-                tv.background = Desk.roundedRipple(this, 11f, if (on) Desk.ACCENT else Desk.RAISED)
+                tv.background = Desk.roundedRipple(this, Desk.R_CONTROL, if (on) Desk.ACCENT else Desk.RAISED)
                 tv.setTextColor(if (on) Desk.ON_ACCENT else Desk.TEXT)
             }
         }
@@ -668,7 +726,7 @@ class MainActivity : Activity() {
         val audioCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Desk.roundedRipple(this@MainActivity, 20f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
             setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
         }
         val audioLabel = TextView(this).apply {
@@ -697,11 +755,50 @@ class MainActivity : Activity() {
         audioCard.addView(audioPill)
         settingsContainer.addView(audioCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
 
+        // Background idle pause toggle card
+        val bgPauseCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+        }
+        val bgPauseCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        bgPauseCol.addView(TextView(this).apply {
+            text = "Pause Mac in background"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Desk.TEXT)
+        })
+        bgPauseCol.addView(TextView(this).apply {
+            text = "Pauses virtual CPUs 3 s after leaving Trilith to save battery and RAM, and resumes on return."
+            textSize = 12f
+            setTextColor(Desk.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
+        val bgPausePill = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+        }
+        fun syncBgPausePill() {
+            val on = MacConfig.backgroundPauseEnabled(this)
+            bgPausePill.text = if (on) "On" else "Off"
+            bgPausePill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
+            bgPausePill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
+        }
+        syncBgPausePill()
+        bgPauseCard.setOnClickListener {
+            MacConfig.setBackgroundPauseEnabled(this, !MacConfig.backgroundPauseEnabled(this))
+            syncBgPausePill()
+        }
+        bgPauseCard.addView(bgPauseCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10f) })
+        bgPauseCard.addView(bgPausePill)
+        settingsContainer.addView(bgPauseCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+
         // Diagnostics & shaders card
         addHeading("Engine & Shaders")
         val diagCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, 22f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
             setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
         }
         val (vkOk, vkDesc) = gpuProbe
@@ -727,7 +824,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Desk.ACCENT_LIGHT)
-            background = Desk.roundedRipple(this@MainActivity, 12f, Desk.RAISED)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.RAISED)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             setOnClickListener { runEngineSelfTest() }
         }
@@ -744,7 +841,7 @@ class MainActivity : Activity() {
         addHeading("Updates")
         val updateCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, 22f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
             setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
         }
         updateCard.addView(TextView(this).apply {
@@ -767,7 +864,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 setTextColor(Desk.ON_ACCENT)
-                background = Desk.roundedRipple(this@MainActivity, 12f, Desk.ACCENT)
+                background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.ACCENT)
                 setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
                 setOnClickListener { AppUpdates.download(this@MainActivity) }
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
@@ -778,7 +875,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Desk.ACCENT_LIGHT)
-            background = Desk.roundedRipple(this@MainActivity, 12f, Desk.RAISED)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.RAISED)
             setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
             setOnClickListener { AppUpdates.check(this@MainActivity, userAsked = true) }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
@@ -831,12 +928,12 @@ class MainActivity : Activity() {
         if (installer.phase != MacInstaller.Phase.IDLE) {
             val progCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.cardBg(this@MainActivity, 22f, Desk.CARD, Desk.HAIRLINE)
+                background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
                 setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
             }
             progCard.addView(TextView(this).apply {
                 text = installer.targetName
-                textSize = 19f
+                textSize = 20f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Desk.TEXT)
             })
@@ -913,7 +1010,7 @@ class MainActivity : Activity() {
         addHeading("macOS")
         val verCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, 16f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
         }
         MacInstaller.RELEASES.forEachIndexed { idx, rel ->
             val selected = rel.id == selectedRelease.id
@@ -968,7 +1065,7 @@ class MainActivity : Activity() {
             if (selected) {
                 row.addView(TextView(this).apply {
                     text = "✓"
-                    textSize = 18f
+                    textSize = 20f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Desk.ACCENT_LIGHT)
                     setPadding(dp(6f), 0, 0, 0)
@@ -984,7 +1081,7 @@ class MainActivity : Activity() {
         addHeading("New Mac")
         val macCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, 16f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
             setPadding(dp(16f), dp(12f), dp(16f), dp(14f))
         }
         val nameInput = EditText(this).apply {
@@ -1014,10 +1111,10 @@ class MainActivity : Activity() {
         })
         val ramRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = Desk.cardBg(this@MainActivity, 12f, Desk.PAGE, 0)
+            background = Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.PAGE, 0)
             setPadding(dp(3f), dp(3f), dp(3f), dp(3f))
         }
-        listOf(3072 to "3 GB", 4096 to "4 GB", 6144 to "6 GB").forEach { (mb, label) ->
+        listOf(2048 to "2 GB", 3072 to "3 GB", 4096 to "4 GB", 6144 to "6 GB").forEach { (mb, label) ->
             val on = installRamMb == mb
             ramRow.addView(TextView(this).apply {
                 text = label
@@ -1025,7 +1122,7 @@ class MainActivity : Activity() {
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 setTextColor(if (on) Desk.TEXT else Desk.DIM)
-                background = if (on) Desk.cardBg(this@MainActivity, 10f, Desk.RAISED, Desk.HAIRLINE) else null
+                background = if (on) Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE) else null
                 setPadding(dp(4f), dp(8f), dp(4f), dp(8f))
                 setOnClickListener {
                     installRamMb = mb
@@ -1035,8 +1132,16 @@ class MainActivity : Activity() {
         }
         macCard.addView(ramRow, LinearLayout.LayoutParams(-1, -2).apply {
             topMargin = dp(6f)
-            bottomMargin = dp(12f)
+            bottomMargin = dp(8f)
         })
+        val installRamCheck = MacConfig.assessRam(this, installRamMb)
+        if (installRamCheck.severity != MacConfig.RamSeverity.OK) {
+            macCard.addView(TextView(this).apply {
+                text = "${installRamCheck.summary}. ${installRamCheck.detail}"
+                textSize = 12f
+                setTextColor(if (installRamCheck.severity == MacConfig.RamSeverity.CRITICAL) Desk.BAD else Desk.WARN)
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+        }
 
         val delRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1073,7 +1178,7 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(if (!busyVm && hasSpace) Desk.ON_ACCENT else Desk.DIM)
-            background = Desk.roundedRipple(this@MainActivity, 12f, if (!busyVm && hasSpace) Desk.ACCENT else Desk.RAISED)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, if (!busyVm && hasSpace) Desk.ACCENT else Desk.RAISED)
             isEnabled = !busyVm && hasSpace
             setOnClickListener {
                 installer.startInstall(selectedRelease, installNameText, installRamMb, installCpus, installDeleteAfter) { ok, _ ->
@@ -1143,32 +1248,45 @@ class MainActivity : Activity() {
             !hasDisk -> {
                 heroStatusBadge.text = "NO DISK"
                 heroStatusBadge.setTextColor(Desk.WARN)
-                heroStatusBadge.background = Desk.cardBg(this, 8f, Desk.WARN_BG, Desk.HAIRLINE)
+                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
             }
             state == 1 -> {
                 heroStatusBadge.text = "RUNNING"
                 heroStatusBadge.setTextColor(Desk.GOOD)
-                heroStatusBadge.background = Desk.cardBg(this, 8f, Desk.GOOD_BG, Desk.HAIRLINE)
+                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.GOOD_BG, Desk.HAIRLINE)
+            }
+            state == 4 -> {
+                heroStatusBadge.text = "PAUSED"
+                heroStatusBadge.setTextColor(Desk.WARN)
+                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
             }
             vkOk && (shaders > 0 || hasShaderCompiler) -> {
                 heroStatusBadge.text = "VULKAN READY"
                 heroStatusBadge.setTextColor(Desk.ACCENT_LIGHT)
-                heroStatusBadge.background = Desk.cardBg(this, 8f, Desk.ACCENT_BG, Desk.HAIRLINE)
+                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.ACCENT_BG, Desk.HAIRLINE)
             }
             vkOk -> {
                 heroStatusBadge.text = "VULKAN · NO SHADERS"
                 heroStatusBadge.setTextColor(Desk.WARN)
-                heroStatusBadge.background = Desk.cardBg(this, 8f, Desk.WARN_BG, Desk.HAIRLINE)
+                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
             }
             else -> {
                 heroStatusBadge.text = "CPU ONLY"
                 heroStatusBadge.setTextColor(Desk.WARN)
-                heroStatusBadge.background = Desk.cardBg(this, 8f, Desk.WARN_BG, Desk.HAIRLINE)
+                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
             }
         }
 
+        val ramCheck = macConfig.assessRam()
         heroSummary.text = macConfig.summaryLine()
         ramTileValue.text = "${macConfig.ramMb() / 1024} GB"
+        ramTileValue.setTextColor(
+            when (ramCheck.severity) {
+                MacConfig.RamSeverity.CRITICAL -> Desk.BAD
+                MacConfig.RamSeverity.WARN -> Desk.WARN
+                MacConfig.RamSeverity.OK -> Desk.TEXT
+            }
+        )
         cpuTileValue.text = "${macConfig.cpus()}"
         diskTileValue.text = macConfig.diskUsageText()
         osInfoValue.text = macConfig.osTitle
@@ -1181,20 +1299,36 @@ class MainActivity : Activity() {
         startButtonBox.isEnabled = btnEnabled
         startButtonLabel.text = when {
             state == 1 -> "Open Display"
+            state == 4 -> "Resume macOS"
             state == 3 -> "Starting…"
             else -> "Launch macOS"
         }
-        startButtonBox.background = Desk.roundedRipple(this, 12f, if (btnEnabled) Desk.ACCENT else Desk.RAISED)
+        startButtonBox.background = Desk.roundedRipple(this, Desk.R_CONTROL, if (btnEnabled) Desk.ACCENT else Desk.RAISED)
         val fg = if (btnEnabled) Desk.ON_ACCENT else Desk.DIM
         startButtonLabel.setTextColor(fg)
         startButtonIcon.setImageDrawable(DeskIcons.icon(this, DeskIcons.Kind.PLAY, 16f, fg))
 
-        val noticeText = MacService.lastError ?: if (!hasDisk) "No disk.img at ${macConfig.dir.path}" else null
-        if (noticeText != null) {
-            hubNotice.text = noticeText
-            hubNotice.visibility = View.VISIBLE
-        } else {
-            hubNotice.visibility = View.GONE
+        val errorNotice = MacService.lastError ?: if (!hasDisk) "No disk.img at ${macConfig.dir.path}" else null
+        when {
+            errorNotice != null -> {
+                hubNotice.text = errorNotice
+                hubNotice.setTextColor(Desk.BAD)
+                hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, Desk.BAD_BG, Desk.HAIRLINE)
+                hubNotice.setOnClickListener(null)
+                hubNotice.visibility = View.VISIBLE
+            }
+            !isActive && ramCheck.severity != MacConfig.RamSeverity.OK -> {
+                val crit = ramCheck.severity == MacConfig.RamSeverity.CRITICAL
+                hubNotice.text = "${ramCheck.summary}. ${ramCheck.detail} Tap to adjust memory."
+                hubNotice.setTextColor(if (crit) Desk.BAD else Desk.WARN)
+                hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, if (crit) Desk.BAD_BG else Desk.WARN_BG, Desk.HAIRLINE)
+                hubNotice.setOnClickListener { selectHubTab(HubTab.SETTINGS) }
+                hubNotice.visibility = View.VISIBLE
+            }
+            else -> {
+                hubNotice.setOnClickListener(null)
+                hubNotice.visibility = View.GONE
+            }
         }
 
         if (::selfTestText.isInitialized) {
@@ -1220,7 +1354,7 @@ class MainActivity : Activity() {
                 val card = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    background = Desk.roundedRipple(this@MainActivity, 18f, Desk.CARD, Desk.HAIRLINE)
+                    background = Desk.roundedRipple(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
                     setPadding(dp(15f), dp(12f), dp(15f), dp(12f))
                     setOnClickListener {
                         if (TrilithCore.state() == 0 || TrilithCore.state() == 2) {
@@ -1588,8 +1722,7 @@ class MainActivity : Activity() {
             toggleKeyboard(false)
             hubRoot.visibility = View.VISIBLE
             sessionRoot.visibility = View.GONE
-            window.statusBarColor = Desk.PAGE
-            window.navigationBarColor = Desk.PAGE
+            setBarColors(Desk.PAGE, Desk.PAGE)
             refreshHubUi()
         } else {
             hudTitle.text = macConfig.displayName
@@ -1598,6 +1731,23 @@ class MainActivity : Activity() {
             updateSessionLayout()
         }
     }
+
+    /** Android 15 draws every app edge to edge and ignores bar colours; the page background shows behind the bars there. */
+    @Suppress("DEPRECATION")
+    private fun setBarColors(status: Int, navigation: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) return
+        window.statusBarColor = status
+        window.navigationBarColor = navigation
+    }
+
+    /** System bars plus the keyboard, as the old systemWindowInsets gave them under adjustResize. */
+    private fun systemInsets(insets: WindowInsets): android.graphics.Insets =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsets
+        }
 
     private fun updateSessionLayout() {
         val rw = sessionRoot.width
@@ -1621,8 +1771,10 @@ class MainActivity : Activity() {
         val stopped = state == 2 && !bootRequested
 
         sessionRoot.setBackgroundColor(if (isFullscreenMode) Color.BLACK else Desk.PAGE)
-        window.statusBarColor = if (isFullscreenMode) Color.BLACK else Desk.CARD
-        window.navigationBarColor = if (keyboardOpen) Desk.PAGE else if (isFullscreenMode) Color.BLACK else Desk.PAGE
+        setBarColors(
+            status = if (isFullscreenMode) Color.BLACK else Desk.CARD,
+            navigation = if (keyboardOpen) Desk.PAGE else if (isFullscreenMode) Color.BLACK else Desk.PAGE,
+        )
 
         val modBarH = if (keyboardOpen && !stopped) dp(46f) else 0
         if (keyboardOpen && !stopped) {
@@ -1679,7 +1831,7 @@ class MainActivity : Activity() {
             val maxScreenH = if (keyboardOpen) (availH - modBarH - dp(24f)).coerceAtLeast(dp(140f)) else (availH * 0.44f).roundToInt()
             val desiredScreenH = (colW / aspect).roundToInt().coerceIn(dp(140f), maxScreenH)
 
-            displayContainer.background = Desk.cardBg(this, 12f, Color.BLACK, Desk.HAIRLINE)
+            displayContainer.background = Desk.cardBg(this, Desk.R_CONTROL, Color.BLACK, Desk.HAIRLINE)
             displayContainer.outlineProvider = roundedOutline(dp(12f).toFloat())
             displayContainer.layoutParams = FrameLayout.LayoutParams(colW, desiredScreenH).apply {
                 leftMargin = insetLeft + sidePad
@@ -1749,8 +1901,38 @@ class MainActivity : Activity() {
 
     private fun onStartOrOpenSession() {
         val state = TrilithCore.state()
-        if (state == 1 || state == 3 || state == 4) {
+        if (state == 4) {
+            if (!hasFrame) {
+                placeholder.text = "Resuming Mac..."
+                placeholder.visibility = View.VISIBLE
+            }
+            MacService.resumeNow(applicationContext) {
+                if (visible) {
+                    syncExternalDisplay()
+                    refreshHubUi()
+                    if (currentScreen == Screen.SESSION) updateSessionLayout()
+                }
+            }
             switchToScreen(Screen.SESSION)
+            return
+        }
+        if (state == 1 || state == 3) {
+            switchToScreen(Screen.SESSION)
+            return
+        }
+        val ramCheck = macConfig.assessRam()
+        if (ramCheck.severity != MacConfig.RamSeverity.OK) {
+            SessionOverlay.showRamWarningDialog(
+                this,
+                ramCheck,
+                onUseRecommended = {
+                    macConfig.setRamMb(ramCheck.recommendedMb)
+                    buildSettingsContent()
+                    refreshHubUi()
+                    startMacBoot()
+                },
+                onLaunchAnyway = { startMacBoot() }
+            )
             return
         }
         startMacBoot()
@@ -1794,6 +1976,7 @@ class MainActivity : Activity() {
         val state = TrilithCore.state()
         if (state == 1 || state == 3 || state == 4) {
             SessionOverlay.showShutdownConfirm(this) {
+                MacService.cancelPendingPause()
                 capturePreviewNow {
                     stopService(Intent(this, MacService::class.java))
                     switchToScreen(Screen.HUB)
@@ -1826,12 +2009,29 @@ class MainActivity : Activity() {
         super.onStart()
         if (currentTab == HubTab.INSTALL) buildInstallContent()
         visible = true
+        if (TrilithCore.state() == 4 && !hasFrame) {
+            placeholder.text = "Resuming Mac..."
+            placeholder.visibility = View.VISIBLE
+        }
+        MacService.onForeground(applicationContext) {
+            if (visible) {
+                syncExternalDisplay()
+                refreshHubUi()
+                if (currentScreen == Screen.SESSION) updateSessionLayout()
+            }
+        }
         displays.registerDisplayListener(displayListener, ui)
         syncExternalDisplay()
+        frameHandler.removeCallbacks(framePoll)
+        frameHandler.post(framePoll)
+        ui.removeCallbacks(refresh)
+        ui.post(refresh)
     }
 
     override fun onStop() {
         visible = false
+        frameHandler.removeCallbacks(framePoll)
+        ui.removeCallbacks(refresh)
         displays.unregisterDisplayListener(displayListener)
         presentation?.dismiss()
         presentation = null
@@ -1839,9 +2039,16 @@ class MainActivity : Activity() {
         placeholder.text = "Mac display"
         placeholder.visibility = if (hasFrame) View.GONE else View.VISIBLE
         Keys.StickyKeys.releaseAll()
+        if (!isChangingConfigurations && !installer.isBusy) {
+            MacService.onBackground(applicationContext, MacConfig.backgroundPauseEnabled(this))
+        }
         super.onStop()
     }
 
+    // Trilith does not opt in to predictive back (enableOnBackInvokedCallback), so Android still routes Back here.
+    // Moving to OnBackInvokedCallback changes how Back leaves the app and needs testing on a device first.
+    @Deprecated("Android routes Back here until the app opts in to predictive back")
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (currentScreen == Screen.SESSION) {
             if (keyboardOpen) {
@@ -1977,7 +2184,8 @@ class MainActivity : Activity() {
     private val framePoll = object : Runnable {
         override fun run() {
             val startedAt = android.os.SystemClock.uptimeMillis()
-            if (visible && currentScreen == Screen.SESSION && frameInFlight.compareAndSet(false, true)) {
+            val running = TrilithCore.state() == 1
+            if (visible && running && currentScreen == Screen.SESSION && frameInFlight.compareAndSet(false, true)) {
                 val pres = presentation
                 val surf: Surface?
                 val epoch: Long
@@ -2028,7 +2236,7 @@ class MainActivity : Activity() {
                 }
             }
             val delay = when {
-                !visible || currentScreen != Screen.SESSION -> 250L
+                !visible || !running || currentScreen != Screen.SESSION -> 250L
                 frameGeneration == 0L -> 50L
                 startedAt - lastFramePresentedMs < 400L -> 16L
                 else -> 33L

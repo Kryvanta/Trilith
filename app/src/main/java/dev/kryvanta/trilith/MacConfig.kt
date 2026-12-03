@@ -14,6 +14,19 @@ import java.util.Locale
 
 /** Per-Mac hardware settings backed by the files trilith_jni.c reads inside files/macs/<name>/. */
 class MacConfig(private val context: Context, val dir: File) {
+    enum class RamSeverity { OK, WARN, CRITICAL }
+
+    data class RamAssessment(
+        val severity: RamSeverity,
+        val guestMb: Int,
+        val totalMb: Int,
+        val availMb: Int,
+        val recommendedMb: Int,
+        val lowMemory: Boolean,
+        val summary: String,
+        val detail: String
+    )
+
     data class Resolution(val w: Int, val h: Int, val label: String)
 
     val id: String get() = dir.name
@@ -44,6 +57,8 @@ class MacConfig(private val context: Context, val dir: File) {
     fun setRamMb(mb: Int) {
         writeText("ram-mb", mb.toString())
     }
+
+    fun assessRam(guestMb: Int = ramMb()): RamAssessment = Companion.assessRam(context, guestMb)
 
     fun cpus(): Int = (readInt("cpus") ?: 2).coerceIn(1, 8)
 
@@ -227,6 +242,57 @@ class MacConfig(private val context: Context, val dir: File) {
 
         fun select(context: Context, id: String) {
             prefs(context).edit().putString("selected_mac", id).apply()
+        }
+
+        fun backgroundPauseEnabled(context: Context): Boolean =
+            prefs(context).getBoolean("pause_in_background", true)
+
+        fun setBackgroundPauseEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean("pause_in_background", enabled).apply()
+        }
+
+        fun assessRam(context: Context, guestMb: Int): RamAssessment {
+            val info = ActivityManager.MemoryInfo()
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+            val totalMb = (info.totalMem shr 20).toInt().coerceAtLeast(0)
+            val availMb = (info.availMem shr 20).toInt().coerceAtLeast(0)
+            val safeMaxMb = if (totalMb > 0) {
+                minOf((totalMb * 0.40).toInt(), (totalMb - 4608).coerceAtLeast(2048))
+            } else {
+                guestMb
+            }
+            val recommendedMb = RAM_OPTIONS.lastOrNull { it <= safeMaxMb } ?: RAM_OPTIONS.first()
+            val severity = when {
+                totalMb > 0 && (info.lowMemory || guestMb > (totalMb * 0.50).toInt() ||
+                    (availMb > 0 && guestMb + 512 > availMb && guestMb > safeMaxMb)) -> RamSeverity.CRITICAL
+                totalMb > 0 && (guestMb > safeMaxMb || (availMb > 0 && guestMb + 1024 > availMb)) -> RamSeverity.WARN
+                else -> RamSeverity.OK
+            }
+            val totalGb = String.format(Locale.US, "%.1f GB", totalMb / 1024.0)
+            val availGb = String.format(Locale.US, "%.1f GB", availMb / 1024.0)
+            val guestGb = guestMb / 1024
+            val recGb = recommendedMb / 1024
+            val (summary, detail) = when (severity) {
+                RamSeverity.CRITICAL ->
+                    "Low RAM: $guestGb GB Mac on $totalGb phone ($availGb free)" to
+                        "High risk of heavy swapping, stalled boot, or Android killing Trilith. Recommended max: $recGb GB."
+                RamSeverity.WARN ->
+                    "Tight RAM: $guestGb GB Mac on $totalGb phone ($availGb free)" to
+                        "May swap heavily during boot or graphics work. Recommended: $recGb GB, or close background apps."
+                RamSeverity.OK ->
+                    "Device RAM: $totalGb total, $availGb available" to
+                        "Memory headroom looks healthy for $guestGb GB."
+            }
+            return RamAssessment(
+                severity = severity,
+                guestMb = guestMb,
+                totalMb = totalMb,
+                availMb = availMb,
+                recommendedMb = recommendedMb,
+                lowMemory = info.lowMemory,
+                summary = summary,
+                detail = detail
+            )
         }
     }
 }

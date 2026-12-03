@@ -22,6 +22,8 @@ object TrilithCore {
     /** 0 not started, 1 running, 2 stopped, 3 starting/stopping, 4 paused. */
     @JvmStatic external fun state(): Int
     @JvmStatic external fun stop()
+    @JvmStatic external fun pause(): String?
+    @JvmStatic external fun resume(): Boolean
     @JvmStatic external fun exitReason(): String?
 
     /** Blocks entered, CPUs on, guest in user space now. */

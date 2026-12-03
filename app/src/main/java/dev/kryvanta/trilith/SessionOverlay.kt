@@ -20,10 +20,15 @@ import android.widget.Toast
 
 /** Trilith session accessories: ModifierRow bar above keyboard, Details sheet, and Stopped card. */
 object SessionOverlay {
+    // The default aerial wallpaper is a 4K HEVC video that macOS decodes in software here,
+    // keeping every guest CPU busy and flooding the host with large video surfaces; a solid
+    // colour picture stops it. System Events asks once for permission to change the desktop.
     private const val LIGHTEN_CMD =
         "defaults write com.apple.dock expose-animation-duration -float 0.1;" +
             "defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false;" +
             "defaults -currentHost write com.apple.screensaver idleTime -int 0;" +
+            "osascript -e 'tell application \"System Events\" to tell every desktop to set picture to " +
+            "\"/System/Library/Desktop Pictures/Solid Colors/Space Gray.png\"';" +
             "killall Dock\n"
 
     fun buildModifierRow(ctx: Context, onHideKeyboard: () -> Unit): Pair<LinearLayout, () -> Unit> {
@@ -38,7 +43,7 @@ object SessionOverlay {
         fun updateModifierUi() {
             for ((code, view) in modifierViews) {
                 val active = Keys.StickyKeys.isDown(code)
-                view.background = Desk.roundedRipple(ctx, 9f, if (active) Desk.ACCENT else Desk.RAISED)
+                view.background = Desk.roundedRipple(ctx, Desk.R_CONTROL, if (active) Desk.ACCENT else Desk.RAISED)
                 view.setTextColor(if (active) Color.WHITE else Desk.TEXT)
             }
         }
@@ -55,17 +60,17 @@ object SessionOverlay {
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 setTextColor(Desk.TEXT)
-                background = Desk.roundedRipple(ctx, 9f, Desk.RAISED)
+                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
                 setOnTouchListener { v, ev ->
                     when (ev.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            v.background = Desk.roundedRipple(ctx, 9f, Desk.ACCENT)
+                            v.background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
                             (v as TextView).setTextColor(Color.WHITE)
                             TrilithCore.key(code, true)
                             true
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            v.background = Desk.roundedRipple(ctx, 9f, Desk.RAISED)
+                            v.background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
                             (v as TextView).setTextColor(Desk.TEXT)
                             TrilithCore.key(code, false)
                             Keys.StickyKeys.releaseAll()
@@ -87,7 +92,7 @@ object SessionOverlay {
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 setTextColor(Desk.TEXT)
-                background = Desk.roundedRipple(ctx, 9f, Desk.RAISED)
+                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
                 setOnClickListener {
                     Keys.StickyKeys.toggle(code)
                     updateModifierUi()
@@ -112,7 +117,7 @@ object SessionOverlay {
         val hideBtn = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.CENTER
             setImageDrawable(DeskIcons.icon(ctx, DeskIcons.Kind.HIDE_KEYBOARD, 18f, Desk.TEXT))
-            background = Desk.roundedRipple(ctx, 9f, Desk.RAISED)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
             contentDescription = "Hide keyboard"
             setOnClickListener { onHideKeyboard() }
         }
@@ -130,7 +135,7 @@ object SessionOverlay {
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = Desk.cardBg(ctx, 16f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
             setPadding(Desk.dp(ctx, 24f), Desk.dp(ctx, 24f), Desk.dp(ctx, 24f), Desk.dp(ctx, 22f))
         }
         card.addView(ImageView(ctx).apply {
@@ -140,7 +145,7 @@ object SessionOverlay {
         })
         card.addView(TextView(ctx).apply {
             text = "Mac stopped"
-            textSize = 19f
+            textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
         })
@@ -163,7 +168,7 @@ object SessionOverlay {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Desk.ON_ACCENT)
-            background = Desk.roundedRipple(ctx, 12f, Desk.ACCENT)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
             setOnClickListener { onRestart() }
         }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 48f)).apply {
             bottomMargin = Desk.dp(ctx, 10f)
@@ -174,7 +179,7 @@ object SessionOverlay {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Desk.TEXT)
-            background = Desk.roundedRipple(ctx, 12f, Desk.RAISED, Desk.HAIRLINE)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
             setOnClickListener { onBackToMacs() }
         }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 44f)))
         return card
@@ -224,7 +229,7 @@ object SessionOverlay {
             })
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.cardBg(ctx, 18f)
+                background = Desk.cardBg(ctx, Desk.R_SECTION)
             }
             rows.forEachIndexed { idx, (k, v) ->
                 val row = LinearLayout(ctx).apply {
@@ -273,7 +278,7 @@ object SessionOverlay {
         fun addActionCard(label: String, subtitle: String, tint: Int, action: () -> Unit) {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.roundedRipple(ctx, 18f, Desk.CARD, Desk.HAIRLINE)
+                background = Desk.roundedRipple(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
                 setPadding(Desk.dp(ctx, 15f), Desk.dp(ctx, 13f), Desk.dp(ctx, 15f), Desk.dp(ctx, 13f))
                 setOnClickListener { action() }
             }
@@ -322,7 +327,7 @@ object SessionOverlay {
 
         addActionCard(
             "Type Lighter macOS command",
-            "Focus Terminal on macOS first; disables Dock & window animations for higher FPS.",
+            "Focus Terminal on macOS first; swaps the video wallpaper for a still one and turns off animations and the screen saver. Cuts lag and heat.",
             Desk.ACCENT_LIGHT
         ) {
             dialog.dismiss()
@@ -343,19 +348,19 @@ object SessionOverlay {
             .setView(scroll)
             .setPositiveButton("Done") { d, _ -> d.dismiss(); onResetControlsHint() }
             .create()
-        dialog.window?.setBackgroundDrawable(Desk.cardBg(ctx, 22f, Desk.PAGE, Desk.HAIRLINE))
+        dialog.window?.setBackgroundDrawable(Desk.cardBg(ctx, Desk.R_CARD, Desk.PAGE, Desk.HAIRLINE))
         dialog.show()
     }
 
     fun showShutdownConfirm(ctx: Context, onConfirm: () -> Unit) {
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(ctx, 16f, Desk.CARD, Desk.HAIRLINE)
+            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
             setPadding(Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 16f))
         }
         card.addView(TextView(ctx).apply {
             text = "Shut down Mac?"
-            textSize = 18f
+            textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
         })
@@ -375,7 +380,7 @@ object SessionOverlay {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Desk.TEXT)
-            background = Desk.roundedRipple(ctx, 12f, Desk.RAISED, Desk.HAIRLINE)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
             setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
         row.addView(TextView(ctx).apply {
@@ -384,10 +389,85 @@ object SessionOverlay {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = Desk.roundedRipple(ctx, 12f, Desk.BAD)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.BAD)
             setOnClickListener {
                 dialog.dismiss()
                 onConfirm()
+            }
+        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f))
+        card.addView(row)
+        dialog = AlertDialog.Builder(ctx).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show()
+    }
+
+    fun showRamWarningDialog(
+        ctx: Context,
+        assessment: MacConfig.RamAssessment,
+        onUseRecommended: () -> Unit,
+        onLaunchAnyway: () -> Unit
+    ) {
+        val isCritical = assessment.severity == MacConfig.RamSeverity.CRITICAL
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
+            setPadding(Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 16f))
+        }
+        card.addView(TextView(ctx).apply {
+            text = if (isCritical) "Low device memory" else "Tight device memory"
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (isCritical) Desk.BAD else Desk.WARN)
+        })
+        card.addView(TextView(ctx).apply {
+            text = "${assessment.summary}.\n\n${assessment.detail}"
+            textSize = 14f
+            setTextColor(Desk.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = Desk.dp(ctx, 8f)
+            bottomMargin = Desk.dp(ctx, 18f)
+        })
+        lateinit var dialog: AlertDialog
+        val canLower = assessment.recommendedMb < assessment.guestMb
+        if (canLower) {
+            card.addView(TextView(ctx).apply {
+                text = "Use ${assessment.recommendedMb / 1024} GB & Launch"
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Desk.ON_ACCENT)
+                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
+                setOnClickListener {
+                    dialog.dismiss()
+                    onUseRecommended()
+                }
+            }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 44f)).apply { bottomMargin = Desk.dp(ctx, 8f) })
+        }
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(TextView(ctx).apply {
+            text = "Cancel"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.DIM)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+        row.addView(TextView(ctx).apply {
+            text = "Launch anyway"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(if (canLower) Desk.TEXT else Desk.ON_ACCENT)
+            background = Desk.roundedRipple(
+                ctx,
+                Desk.R_CONTROL,
+                if (canLower) Desk.RAISED else Desk.ACCENT,
+                if (canLower) Desk.HAIRLINE else 0
+            )
+            setOnClickListener {
+                dialog.dismiss()
+                onLaunchAnyway()
             }
         }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f))
         card.addView(row)

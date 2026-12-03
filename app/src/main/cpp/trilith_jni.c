@@ -268,6 +268,7 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
     /* The display's refresh event (event 8) while the guest asks for it: what animations driven by the display's
        timing wait for (Setup Assistant's window stopped after its first frame without it). */
     setenv("HV_PVG_VBLANK", "1", 0);
+    { char sf[1100]; snprintf(sf, sizeof sf, "%s/stats", dir); if (access(sf, F_OK) == 0) setenv("HV_STATS", "10", 1); else unsetenv("HV_STATS"); } /* DIAG */
     { /* experiment: which status bit carries the display's events (a file "vblank-status" holds it) */
         char vf[1100], b[16] = "";
         snprintf(vf, sizeof vf, "%s/vblank-status", dir);
@@ -380,6 +381,29 @@ JNIEXPORT jint JNICALL Java_dev_kryvanta_trilith_TrilithCore_state(JNIEnv *env, 
 JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_stop(JNIEnv *env, jclass cls) {
     (void)env, (void)cls;
     trilith_vm_stop();
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_pause(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char err[256] = "";
+    int rc = trilith_vm_pause(err, sizeof err);
+    if (rc == 0) {
+        __android_log_print(ANDROID_LOG_INFO, TAG, "VM paused (state=%d)", trilith_vm_state());
+        return NULL;
+    }
+    __android_log_print(ANDROID_LOG_WARN, TAG, "VM pause failed: %s", err[0] ? err : "unknown error");
+    return (*env)->NewStringUTF(env, err[0] ? err : "Could not pause the Mac.");
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_resume(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    int rc = trilith_vm_continue();
+    if (rc == 0) {
+        __android_log_print(ANDROID_LOG_INFO, TAG, "VM resumed (state=%d)", trilith_vm_state());
+        return JNI_TRUE;
+    }
+    __android_log_print(ANDROID_LOG_WARN, TAG, "VM resume failed (state=%d)", trilith_vm_state());
+    return JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_exitReason(JNIEnv *env, jclass cls) {
@@ -500,6 +524,7 @@ static void *input_thread(void *unused) {
     (void)unused;
     long at = 0;
     for (;;) {
+        if (trilith_vm_state() == 4) { usleep(500000); continue; }
         FILE *f = fopen(input_path, "r");
         char line[512];
         if (!f) { usleep(500000); continue; }
