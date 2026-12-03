@@ -51,7 +51,17 @@ extern void trilith_pin_big_cores(void);
 #include "vmapple.h"
 
 enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OBJ_LINEAR_TEXTURE = 8, OBJ_MAPPED_TEXTURE = 0xb };
-enum { MAX_TASKS = 512, FRAG_BASE = 300, SURFACE_X420_RGB = 4 };
+enum { MAX_TASKS = 512, FRAG_BASE = 300, SURFACE_X420_RGB = 4, SURFACE_YCBCR_CODES = 5 };
+
+static int is_virtual_plane(uint16_t plane) {
+    return plane == SURFACE_X420_RGB || plane == SURFACE_YCBCR_CODES;
+}
+static int is_ycbcr_codes_format(uint32_t fmt) {
+    return fmt == 540 || fmt == 541 || fmt == 542; /* RGB8_420_2P, RGB8_422_2P, RGB8_444_2P */
+}
+static uint16_t ycbcr_virtual_plane(uint32_t fmt) {
+    return is_ycbcr_codes_format(fmt) ? SURFACE_YCBCR_CODES : SURFACE_X420_RGB;
+}
 
 /* ---- Objects ---- */
 typedef struct Surf {
@@ -103,6 +113,8 @@ typedef struct Obj {
     struct Obj *over;     /* over a buffer: copied from it */
     uint64_t over_offset, over_row;
     int own_image;
+    int surf_shadow, shadow_synced;
+    uint64_t shadow_gen;
     VkDeviceMemory image_memory;
     int img_refs;          /* an own image: itself and the views made from it */
     struct Obj *img_parent; /* a view: whose image */
@@ -267,7 +279,7 @@ typedef struct HvVulkan {
     VkBuffer arena;
     uint8_t *arena_map;
     VkDeviceSize arena_size, arena_used;
-    char spirv_dir[512], shot_dir[512];
+    char spirv_dir[512];
     /* compiled pipelines kept across boots (SPIRV_DIR/pipeline-cache.bin): Adreno takes seconds for the
        big CoreAnimation shaders */
     VkPipelineCache cache;
@@ -311,7 +323,6 @@ typedef struct HvVulkan {
     int direct_pending, direct_cursor_dirty;
     uint32_t direct_cursor_at;
     _Atomic uint64_t direct_generation;
-    int scanout_log;
     uint32_t scanout_detail, scanout_coverage[4];
     uint64_t scanout_ms;
     int scanout_interactive;
@@ -323,10 +334,6 @@ typedef struct HvVulkan {
        page that stops changing (Setup Assistant after a slide) stays on the frame before it */
     uint64_t held_mapping, held_ms, held_shown;
     int forcing_scanout;
-    int nan_pass_left, nan_pass_told; /* debugging: render passes still to check for NaN output, and found */
-    int nan_left;                 /* debugging (SPIRV_DIR/dispatchlog at boot): dispatches still to check for NaN output */
-    struct NanCheck { VkBuffer buf; VkDeviceMemory mem; void *map; uint64_t seq, serial; uint32_t w, h, bpp; VkFormat f; int quiet; char name[240]; } nan_check[16];
-    uint32_t nan_pending;
     uint64_t exec_summaries, written_back;
     pthread_mutex_t gpu_lock;  /* the GPU side's work (submits) against the frame poll */
     uint64_t task_execs[16];
@@ -336,19 +343,17 @@ typedef struct HvVulkan {
     uint64_t dispatches, dispatches_skipped, compute_pipelines;
     uint64_t compiled_on_device, failed_libs[128];
     uint32_t nfailed_libs;
-    Obj *dump_obj; /* debugging: a texture to write out once this exec is done */
     struct { uint32_t op, ch, len, stamp; uint64_t ms; } last_ops[32]; /* debugging: the last commands, for a stall */
     uint32_t nlast;
     uint64_t last_submit_ms;
     int stall_told;
-    int dumped;
     double compile_ms;
     uint64_t execs, passes, draws, draws_skipped, pipelines, pipeline_failures, skipped_encoders;
     _Atomic uint64_t swaps;
     uint64_t skip_why[6]; /* no pass, no pipeline, broken pipeline, no variant, points/lines, no index buffer */
     int trace_left;
     uint64_t prims[8], drawn_to[8], objects_replaced, buffer_bytes, surfaces_unmapped, blits, blits_skipped;
-    time_t started, last_log, last_shot;
+    time_t started, last_log;
 } HvVulkan;
 
 /* Vulkan 1.3 calls: libvulkan.so for API 29 does not export them, the device gives them. */
@@ -423,6 +428,8 @@ static VkFormat vk_format(uint32_t mtl) {
     case 55: return VK_FORMAT_R32_SFLOAT;
     case 53: return VK_FORMAT_R32_UINT;
     case 105: return VK_FORMAT_R32G32_SFLOAT;
+    case 123: return VK_FORMAT_R32G32B32A32_UINT;
+    case 124: return VK_FORMAT_R32G32B32A32_SINT;
     case 125: return VK_FORMAT_R32G32B32A32_SFLOAT;
     case 90: return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
     case 94: case 552: case 554: return VK_FORMAT_A2R10G10B10_UNORM_PACK32;
@@ -442,6 +449,7 @@ static uint32_t format_bytes(VkFormat f) {
     case VK_FORMAT_R8_UNORM: case VK_FORMAT_R8_SRGB: return 1;
     case VK_FORMAT_R8G8_UNORM: case VK_FORMAT_R16_UNORM: case VK_FORMAT_R16_SFLOAT: return 2;
     case VK_FORMAT_R16G16B16A16_UNORM: case VK_FORMAT_R16G16B16A16_SFLOAT: case VK_FORMAT_R32G32_SFLOAT: return 8;
+    case VK_FORMAT_R32G32B32A32_UINT: case VK_FORMAT_R32G32B32A32_SINT:
     case VK_FORMAT_R32G32B32A32_SFLOAT: return 16;
     default: return 4;
     }
@@ -815,36 +823,8 @@ static void guest_buffer_copy(HvVulkan *v, uint32_t task, Obj *o, int to_guest) 
 
 /* Shared guest buffers (uniforms, matrices, vertices) are written by the guest CPU without
    always setting resource flag 1 (on Apple Silicon they map guest RAM directly). */
-/* Debugging (SPIRV_DIR/stalecheck): when a buffer about to be used is not brought from guest memory, does our copy
-   differ from it (a draw from stale bytes)? Counted by reason, logged every 15 s. */
-static uint64_t stale_count[3], stale_checked[3], stale_bytes[3];
-static int stale_on = -1;
-static void stale_check(HvVulkan *v, uint32_t task, Obj *o, int why) {
-    if (stale_on < 0) {
-        char f[600];
-        snprintf(f, sizeof f, "%s/stalecheck", v->spirv_dir);
-        stale_on = access(f, F_OK) == 0;
-    }
-    if (!stale_on || !o->vpage) return;
-    uint64_t n = (o->length + 0x3fff) >> 14;
-    uint32_t stack[256], *pages = n <= 256 ? stack : malloc(n * 4);
-    if (!pages) return;
-    hv_pvg_lite_task_pages(v->lite, task, o->vpage, n, pages);
-    uint64_t diff = 0;
-    for (uint64_t i = 0; i < n; i++) {
-        uint8_t *src = pages[i] ? hv_pvg_lite_page(v->lite, pages[i]) : NULL;
-        uint64_t len = o->length - (i << 14) < 0x4000 ? o->length - (i << 14) : 0x4000;
-        if (src && memcmp((uint8_t *)o->map + (i << 14), src, len)) diff += len;
-    }
-    if (pages != stack) free(pages);
-    stale_checked[why]++;
-    if (diff) stale_count[why]++, stale_bytes[why] += diff;
-}
-
 static void refresh_buffer(HvVulkan *v, uint32_t task, Obj *o, int force) {
     if (!o || o->kind != 1 || !o->map) return;
-    if (!force && o->copied_exec != v->exec_serial && (o->gpu_wrote || o->length > (4u << 20)))
-        stale_check(v, task, o, o->gpu_wrote ? 0 : 1);
     if (!force && (o->gpu_wrote || o->copied_exec == v->exec_serial || o->length > (4u << 20))) return;
     guest_buffer_copy(v, task, o, 0);
     o->copied_exec = v->exec_serial;
@@ -871,7 +851,7 @@ static void surface_row_copy(HvVulkan *v, const uint32_t *pages, uint64_t at, ui
 
 /* A surface's bytes between guest memory and its staging buffer. */
 static void surface_copy(HvVulkan *v, Surf *s, int to_guest) {
-    if (s->plane == SURFACE_X420_RGB) return;
+    if (is_virtual_plane(s->plane)) return;
     const uint8_t *desc = hv_pvg_lite_surface(v->lite, (uint32_t)s->mapping);
     if (!desc) return;
     uint32_t list;
@@ -940,8 +920,8 @@ static Surf *surface_plane(HvVulkan *v, uint64_t mapping, uint16_t plane) {
     s->length = (s->alloc + s->first + 0x3fff) & ~0x3fffull;
     uint64_t plane0_bpe = 2;
     if (desc[0x3e] >= 2 && !hv_pvg_lite_old_driver(v->lite)) {
-        if (plane != SURFACE_X420_RGB && (plane >= desc[0x3e] || plane >= 4)) { free(s); return NULL; }
-        const uint8_t *p = desc + 0x80 + (plane == SURFACE_X420_RGB ? 0 : plane) * 0x80;
+        if (!is_virtual_plane(plane) && (plane >= desc[0x3e] || plane >= 4)) { free(s); return NULL; }
+        const uint8_t *p = desc + 0x80 + (is_virtual_plane(plane) ? 0 : plane) * 0x80;
         uint64_t offset;
         uint16_t bpe;
         memcpy(&offset, p + 8, 8);
@@ -954,7 +934,7 @@ static Surf *surface_plane(HvVulkan *v, uint64_t mapping, uint16_t plane) {
         if (bpe == 1 && !chroma) s->format = VK_FORMAT_R8_UNORM, s->bpp = 1;
         if (bpe == 2) s->format = chroma ? VK_FORMAT_R8G8_UNORM : VK_FORMAT_R16_UNORM, s->bpp = 2;
         if (bpe == 4 && chroma) s->format = VK_FORMAT_R16G16_UNORM, s->bpp = 4;
-        if (plane == SURFACE_X420_RGB) s->format = VK_FORMAT_R8G8B8A8_UNORM, s->bpp = 4;
+        if (is_virtual_plane(plane)) s->format = VK_FORMAT_R8G8B8A8_UNORM, s->bpp = 4;
     } else if (plane) { free(s); return NULL; }
     else if (s->fourcc == 0x52476841) s->format = VK_FORMAT_R16G16B16A16_SFLOAT, s->bpp = 8; /* 'RGhA' */
     else if (s->fourcc == 0x42475241) s->format = VK_FORMAT_B8G8R8A8_UNORM, s->bpp = 4;      /* 'BGRA' */
@@ -967,7 +947,7 @@ static Surf *surface_plane(HvVulkan *v, uint64_t mapping, uint16_t plane) {
         s->bpp = b == 1 || b == 2 || b == 4 || b == 8 ? (uint32_t)b : 0;
         s->format = b == 1 ? VK_FORMAT_R8_UNORM : b == 2 ? VK_FORMAT_R8G8_UNORM : b == 4 ? VK_FORMAT_B8G8R8A8_UNORM : VK_FORMAT_R16G16B16A16_SFLOAT;
     }
-    uint64_t row_bytes = w * (plane == SURFACE_X420_RGB ? plane0_bpe : s->bpp);
+    uint64_t row_bytes = w * (is_virtual_plane(plane) ? plane0_bpe : s->bpp);
     if (!s->bpp || !w || !h || w > 8192 || h > 8192 ||
         s->row < row_bytes || s->first >= s->length || row_bytes > s->length - s->first ||
         h - 1 > (s->length - s->first - row_bytes) / s->row ||
@@ -1032,7 +1012,10 @@ static uint16_t texture_plane(HvVulkan *v, uint64_t mapping, uint16_t plane, VkF
 
 static int is_biplanar_video(uint32_t fourcc) {
     return fourcc == 0x34323076 || fourcc == 0x34323066 || /* 420v, 420f */
-           fourcc == 0x78343230 || fourcc == 0x78663230;   /* x420, xf20 */
+           fourcc == 0x78343230 || fourcc == 0x78663230 || /* x420, xf20 */
+           fourcc == 0x34323276 || fourcc == 0x34323266 || /* 422v, 422f */
+           fourcc == 0x78343232 || fourcc == 0x78663232 || /* x422, xf22 */
+           fourcc == 0x34343476 || fourcc == 0x34343466;   /* 444v, 444f */
 }
 
 static int video_plane_needs_writeback(const Surf *s) {
@@ -1094,7 +1077,9 @@ static int surface_convert_x420(HvVulkan *v, Surf *s) {
         first0 >= s->length || y_bytes > s->length - first0 || (s->h && s->h - 1 > (s->length - first0 - y_bytes) / row0) ||
         first1 >= s->length || uv_bytes > s->length - first1 || (h1 && h1 - 1 > (s->length - first1 - uv_bytes) / row1))
         return 0;
-    int full_range = (s->fourcc == 0x34323066 || s->fourcc == 0x78663230); /* '420f' or 'xf20' */
+    int full_range = (s->fourcc == 0x34323066 || s->fourcc == 0x78663230 ||
+                      s->fourcc == 0x34323266 || s->fourcc == 0x78663232 ||
+                      s->fourcc == 0x34343466); /* '420f', 'xf20', '422f', 'xf22', '444f' */
     void *luma_buf = malloc((size_t)y_bytes), *chroma_buf = malloc((size_t)uv_bytes);
     if (!luma_buf || !chroma_buf) { free(luma_buf); free(chroma_buf); return 0; }
     uint32_t last_uv_y = UINT32_MAX;
@@ -1109,7 +1094,7 @@ static int surface_convert_x420(HvVulkan *v, Surf *s) {
         const int b_cb = full_range ? 7601 : 8652;
         for (uint32_t y = 0; y < s->h; y++) {
             surface_row_copy(v, pages, first0 + (uint64_t)y * row0, y_bytes, luma, 0);
-            uint32_t uvy = y / 2;
+            uint32_t uvy = h1 >= s->h ? y : y / 2;
             if (uvy != last_uv_y) {
                 surface_row_copy(v, pages, first1 + (uint64_t)uvy * row1, uv_bytes, chroma, 0);
                 last_uv_y = uvy;
@@ -1150,7 +1135,7 @@ static int surface_convert_x420(HvVulkan *v, Surf *s) {
         const int b_cb = full_range ? 1900 : 2163;
         for (uint32_t y = 0; y < s->h; y++) {
             surface_row_copy(v, pages, first0 + (uint64_t)y * row0, y_bytes, (uint8_t *)luma, 0);
-            uint32_t uvy = y / 2;
+            uint32_t uvy = h1 >= s->h ? y : y / 2;
             if (uvy != last_uv_y) {
                 surface_row_copy(v, pages, first1 + (uint64_t)uvy * row1, uv_bytes, (uint8_t *)chroma, 0);
                 last_uv_y = uvy;
@@ -1184,6 +1169,98 @@ static int surface_convert_x420(HvVulkan *v, Surf *s) {
     return 1;
 }
 
+/* Metal's RGB8_*_2P formats (540/541/542) expose unconverted YCbCr codes as RGBA8Unorm:
+   R=Cr, G=Y, B=Cb, A=1, with 3:1 horizontal/vertical chroma upsampling (steelbrain/metal2vulkan). */
+static int surface_convert_ycbcr_codes(HvVulkan *v, Surf *s) {
+    const uint8_t *desc = hv_pvg_lite_surface(v->lite, (uint32_t)s->mapping);
+    if (!desc || hv_pvg_lite_old_driver(v->lite) || desc[0x3e] < 2) return 0;
+    uint32_t list = 0, base_first = 0;
+    memcpy(&list, desc, 4);
+    memcpy(&base_first, desc + 0x60, 4);
+    uint64_t n = s->length >> 14;
+    const uint32_t *pages = (list & 1) ? hv_pvg_lite_phys(v->lite, (uint64_t)(list & ~1u) << 12, n * 4) : NULL;
+    if (!pages) return 0;
+    const uint8_t *p0 = desc + 0x80, *p1 = desc + 0x100;
+    uint64_t off0, w0, h0, row0, off1, w1, h1, row1;
+    uint16_t bpe0, bpe1;
+    memcpy(&off0, p0 + 8, 8), memcpy(&w0, p0 + 0x20, 8), memcpy(&h0, p0 + 0x28, 8), memcpy(&row0, p0 + 0x30, 8), memcpy(&bpe0, p0 + 0x38, 2);
+    memcpy(&off1, p1 + 8, 8), memcpy(&w1, p1 + 0x20, 8), memcpy(&h1, p1 + 0x28, 8), memcpy(&row1, p1 + 0x30, 8), memcpy(&bpe1, p1 + 0x38, 2);
+    if (bpe0 != 1 || bpe1 != 2 || w0 != s->w || h0 != s->h || w1 < 1 || h1 < 1) return 0;
+
+    int halved_x = w1 < w0, halved_y = h1 < h0;
+    uint32_t cw = halved_x ? (s->w + 1) / 2 : s->w;
+    uint32_t ch = halved_y ? (s->h + 1) / 2 : s->h;
+    if (w1 < cw || h1 < ch) return 0;
+
+    uint64_t first0 = (uint64_t)base_first + off0, first1 = (uint64_t)base_first + off1;
+    uint64_t y_bytes = s->w, uv_bytes = (uint64_t)cw * 2;
+    if (off0 >= s->alloc || off1 >= s->alloc || row0 < y_bytes || row1 < uv_bytes ||
+        first0 >= s->length || y_bytes > s->length - first0 || (s->h && s->h - 1 > (s->length - first0 - y_bytes) / row0) ||
+        first1 >= s->length || uv_bytes > s->length - first1 || (ch && ch - 1 > (s->length - first1 - uv_bytes) / row1))
+        return 0;
+
+    uint8_t *luma = malloc(y_bytes);
+    uint8_t *chroma0 = malloc(uv_bytes);
+    uint8_t *chroma1 = halved_y ? malloc(uv_bytes) : NULL;
+    if (!luma || !chroma0 || (halved_y && !chroma1)) {
+        free(luma), free(chroma0), free(chroma1);
+        return 0;
+    }
+
+    uint32_t last_r0 = UINT32_MAX, last_r1 = UINT32_MAX;
+    uint8_t *dst = s->staging_map;
+    for (uint32_t y = 0; y < s->h; y++) {
+        surface_row_copy(v, pages, first0 + (uint64_t)y * row0, y_bytes, luma, 0);
+        if (!halved_y) {
+            surface_row_copy(v, pages, first1 + (uint64_t)y * row1, uv_bytes, chroma0, 0);
+            if (halved_x) {
+                for (uint32_t x = 0; x < s->w; x++, dst += 4) {
+                    uint32_t c0 = x >> 1;
+                    uint32_t c1 = (x & 1u) ? (c0 + 1 < cw ? c0 + 1 : cw - 1) : (c0 > 0 ? c0 - 1 : 0);
+                    dst[0] = (uint8_t)((3u * chroma0[c0 * 2 + 1] + chroma0[c1 * 2 + 1] + 2u) >> 2);
+                    dst[1] = luma[x];
+                    dst[2] = (uint8_t)((3u * chroma0[c0 * 2] + chroma0[c1 * 2] + 2u) >> 2);
+                    dst[3] = 255;
+                }
+            } else {
+                for (uint32_t x = 0; x < s->w; x++, dst += 4) {
+                    dst[0] = chroma0[x * 2 + 1];
+                    dst[1] = luma[x];
+                    dst[2] = chroma0[x * 2];
+                    dst[3] = 255;
+                }
+            }
+        } else {
+            uint32_t r0 = y >> 1;
+            if (r0 >= ch) r0 = ch - 1;
+            uint32_t r1 = (y & 1u) ? (r0 + 1 < ch ? r0 + 1 : ch - 1) : (r0 > 0 ? r0 - 1 : 0);
+            if (r0 != last_r0) {
+                surface_row_copy(v, pages, first1 + (uint64_t)r0 * row1, uv_bytes, chroma0, 0);
+                last_r0 = r0;
+            }
+            if (r1 != last_r1) {
+                if (r1 == r0) memcpy(chroma1, chroma0, uv_bytes);
+                else surface_row_copy(v, pages, first1 + (uint64_t)r1 * row1, uv_bytes, chroma1, 0);
+                last_r1 = r1;
+            }
+            for (uint32_t x = 0; x < s->w; x++, dst += 4) {
+                uint32_t c0 = halved_x ? (x >> 1) : x;
+                uint32_t c1 = halved_x ? ((x & 1u) ? (c0 + 1 < cw ? c0 + 1 : cw - 1) : (c0 > 0 ? c0 - 1 : 0)) : c0;
+                uint32_t cb = 9u * chroma0[c0 * 2] + 3u * chroma0[c1 * 2] + 3u * chroma1[c0 * 2] + chroma1[c1 * 2];
+                uint32_t cr = 9u * chroma0[c0 * 2 + 1] + 3u * chroma0[c1 * 2 + 1] + 3u * chroma1[c0 * 2 + 1] + chroma1[c1 * 2 + 1];
+                dst[0] = (uint8_t)((cr + 8u) >> 4);
+                dst[1] = luma[x];
+                dst[2] = (uint8_t)((cb + 8u) >> 4);
+                dst[3] = 255;
+            }
+        }
+    }
+    free(luma);
+    free(chroma0);
+    free(chroma1);
+    return 1;
+}
+
 static int surface_staging(HvVulkan *v, Surf *s) {
     if (s->staging) return 1;
     return make_buffer(v, (VkDeviceSize)s->w * s->h * s->bpp,
@@ -1195,7 +1272,9 @@ static int surface_upload(HvVulkan *v, Surf *s) {
     if (!surface_staging(v, s)) return 0;
     if (v->recording && s->staging_upload_seq == v->submit_seq + 1) return 0;
     wait_for_seq(v, s->staging_upload_seq);
-    if (s->plane == SURFACE_X420_RGB) {
+    if (s->plane == SURFACE_YCBCR_CODES) {
+        if (!surface_convert_ycbcr_codes(v, s)) return 0;
+    } else if (s->plane == SURFACE_X420_RGB) {
         if (!surface_convert_x420(v, s)) return 0;
     } else {
         surface_copy(v, s, 0);
@@ -1217,7 +1296,7 @@ static void invalidate_surface_aliases(HvVulkan *v, Surf *src) {
     if (!src || !src->first_phys) return;
     for (Surf *other = v->surfaces; other; other = other->next) {
         if (other == src || !same_surface_backing(v, src, other)) continue;
-        if (other->plane == SURFACE_X420_RGB ||
+        if (is_virtual_plane(other->plane) ||
             (other->plane == src->plane && other->fourcc == src->fourcc &&
              other->w == src->w && other->h == src->h && other->first == src->first)) {
             other->uploaded = 0;
@@ -1231,6 +1310,61 @@ static void ensure_surface_uploaded(HvVulkan *v, Surf *sf) {
     sf->checked_exec = v->exec_serial;
     uint64_t h = surface_hash(v, sf);
     if ((h != sf->hash || !sf->uploaded) && surface_upload(v, sf)) sf->hash = h;
+}
+
+static void sync_shadow_from_surf(HvVulkan *v, Obj *o) {
+    if (!o || !o->surf_shadow || !o->surf || !o->surf->image || !o->image) return;
+    if (!o->surf->gpu_owned) ensure_surface_uploaded(v, o->surf);
+    if (o->shadow_synced && o->shadow_gen == o->surf->gpu_gen) return;
+    if (!surface_staging(v, o->surf)) return;
+    uint32_t o_bpp = format_bytes(o->format);
+    uint64_t row_bytes = (uint64_t)o->surf->w * o->surf->bpp;
+    if (!o_bpp || row_bytes % o_bpp || o->h > o->surf->h) return;
+    int was;
+    oneshot_begin(v, &was);
+    barrier(v);
+    VkBufferImageCopy from_surf = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                   .imageExtent = {o->surf->w, o->h, 1}};
+    vkCmdCopyImageToBuffer(v->cb, o->surf->image, VK_IMAGE_LAYOUT_GENERAL, o->surf->staging, 1, &from_surf);
+    barrier(v);
+    VkBufferImageCopy to_shadow = {.bufferRowLength = (uint32_t)(row_bytes / o_bpp),
+                                   .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                   .imageExtent = {o->w, o->h, 1}};
+    vkCmdCopyBufferToImage(v->cb, o->surf->staging, o->image, VK_IMAGE_LAYOUT_GENERAL, 1, &to_shadow);
+    barrier(v);
+    if (oneshot_end(v, was) == VK_SUCCESS) {
+        if (was) o->surf->staging_upload_seq = v->submit_seq + 1;
+        o->shadow_gen = o->surf->gpu_gen;
+        o->shadow_synced = 1;
+    }
+}
+
+static void sync_shadow_to_surf(HvVulkan *v, Obj *o) {
+    if (!o || !o->surf_shadow || !o->surf || !o->surf->image || !o->image || !surface_staging(v, o->surf)) return;
+    uint32_t o_bpp = format_bytes(o->format);
+    uint64_t row_bytes = (uint64_t)o->surf->w * o->surf->bpp;
+    if (!o_bpp || row_bytes % o_bpp || o->h > o->surf->h) return;
+    int was;
+    oneshot_begin(v, &was);
+    barrier(v);
+    VkBufferImageCopy from_shadow = {.bufferRowLength = (uint32_t)(row_bytes / o_bpp),
+                                     .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                     .imageExtent = {o->w, o->h, 1}};
+    vkCmdCopyImageToBuffer(v->cb, o->image, VK_IMAGE_LAYOUT_GENERAL, o->surf->staging, 1, &from_shadow);
+    barrier(v);
+    VkBufferImageCopy to_surf = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                 .imageExtent = {o->surf->w, o->h, 1}};
+    vkCmdCopyBufferToImage(v->cb, o->surf->staging, o->surf->image, VK_IMAGE_LAYOUT_GENERAL, 1, &to_surf);
+    barrier(v);
+    if (oneshot_end(v, was) == VK_SUCCESS) {
+        if (was) o->surf->staging_upload_seq = v->submit_seq + 1;
+        o->surf->gpu_owned = 1;
+        o->surf->drawn = 1;
+        o->surf->writeback_needed = 1;
+        o->surf->gpu_gen++;
+        o->shadow_gen = o->surf->gpu_gen;
+        o->shadow_synced = 1;
+    }
 }
 
 /* ---- Shaders ---- */
@@ -1779,7 +1913,7 @@ static void make_object(HvVulkan *v, Obj *o, uint32_t task) {
                 if (surf && !surf->unmapped) {
                     uint16_t plane = surf->plane;
                     if (is_biplanar_video(surf->fourcc) && surface_plane_count(v, surf->mapping) == 2) {
-                        if (vf == VK_FORMAT_UNDEFINED && f >= 500) plane = SURFACE_X420_RGB;
+                        if (vf == VK_FORMAT_UNDEFINED && f >= 500) plane = ycbcr_virtual_plane(f);
                         else if (vf == VK_FORMAT_R8_UNORM || vf == VK_FORMAT_R16_UNORM) plane = 0;
                         else if (vf == VK_FORMAT_R8G8_UNORM || vf == VK_FORMAT_R16G16_UNORM) plane = 1;
                     } else if (!plane) {
@@ -1787,6 +1921,23 @@ static void make_object(HvVulkan *v, Obj *o, uint32_t task) {
                     }
                     if (plane != surf->plane) surf = surface_plane(v, surf->mapping, plane);
                     if (!surf) return;
+                }
+                if (surf && vf != VK_FORMAT_UNDEFINED && !is_virtual_plane(surf->plane) && format_bytes(vf) != surf->bpp) {
+                    uint32_t o_bpp = format_bytes(vf);
+                    uint64_t row_bytes = (uint64_t)surf->w * surf->bpp;
+                    if (o_bpp && row_bytes % o_bpp == 0) {
+                        uint32_t tw = (uint32_t)(row_bytes / o_bpp), th = surf->h;
+                        if (tw && th && make_image(v, vf, tw, th, 1, &o->image, &o->image_memory) == 0) {
+                            to_general(v, o->image, vf);
+                            surf->refs++;
+                            o->a8 = f == 1;
+                            o->kind = 2, o->surf = surf, o->own_image = 1, o->img_refs = 1, o->surf_shadow = 1;
+                            o->w = tw, o->h = th, o->mips = 1, o->format = vf;
+                            if (h.tag == 0x1b && size >= 56) o->sample_components = texture_swizzle((const uint8_t *)&h + 52);
+                            o->view = make_view(v, o->image, o->format, 0);
+                            break;
+                        }
+                    }
                 }
                 o->a8 = (f == 1) || (vf == VK_FORMAT_UNDEFINED && parent->a8);
                 Obj *owner = parent->own_image ? parent : parent->img_parent;
@@ -1840,12 +1991,35 @@ static void make_object(HvVulkan *v, Obj *o, uint32_t task) {
             const uint8_t *desc = hv_pvg_lite_surface(v->lite, (uint32_t)h.mapping);
             uint32_t fourcc = 0;
             if (desc) memcpy(&fourcc, desc + 4, sizeof fourcc);
-            if (is_biplanar_video(fourcc)) plane = SURFACE_X420_RGB;
+            if (is_biplanar_video(fourcc)) plane = ycbcr_virtual_plane(fmt);
         }
         if (planes > 1) say(v, "mapped texture %llu: Metal format %u %ux%u, tag %x size %u/%u, plane %u/%u",
                             (unsigned long long)h.mapping, fmt, w, hh, h.tag, h.size, size, plane, planes);
         Surf *s = surface_plane(v, h.mapping, plane);
         if (!s) return;
+        if (vf != VK_FORMAT_UNDEFINED && !is_virtual_plane(plane) &&
+            (format_bytes(vf) != s->bpp || (w && hh && (w != s->w || hh != s->h)))) {
+            uint32_t o_bpp = format_bytes(vf);
+            uint32_t tw = w ? w : (uint32_t)(((uint64_t)s->w * s->bpp) / o_bpp);
+            uint32_t th = hh ? hh : s->h;
+            if (tw && th && th <= s->h && o_bpp &&
+                (uint64_t)tw * o_bpp <= (uint64_t)s->w * s->bpp &&
+                ((uint64_t)s->w * s->bpp) % o_bpp == 0) {
+                if (make_image(v, vf, tw, th, 1, &o->image, &o->image_memory) != 0) return;
+                to_general(v, o->image, vf);
+                s->refs++;
+                o->a8 = fmt == 1;
+                o->kind = 2, o->surf = s, o->own_image = 1, o->img_refs = 1, o->surf_shadow = 1;
+                o->w = tw, o->h = th, o->mips = 1, o->format = vf;
+                if (h.tag == 0x39 && (size >= 20 + 0x27 || h.size >= 0x27)) {
+                    uint8_t swizzle[4];
+                    if (!hv_pvg_lite_task_read(v->lite, task, at + 20 + 0x23, swizzle, sizeof swizzle))
+                        o->sample_components = texture_swizzle(swizzle);
+                }
+                o->view = make_view(v, o->image, o->format, 0);
+                break;
+            }
+        }
         s->refs++;
         o->a8 = fmt == 1;
         o->kind = 2, o->surf = s, o->image = s->image, o->w = s->w, o->h = s->h;
@@ -2123,7 +2297,6 @@ typedef struct {
     VkFormat depth_format, stencil_format;       /* the pass's depth and stencil attachments (UNDEFINED: none) */
     Obj *ds_obj;                                 /* the depth/stencil state set (104) */
     uint32_t stencil_ref[2];                     /* front, back (119) */
-    char labels[240];                            /* debugging NaN: the pipelines drawn in this pass */
 } State;
 
 #define U32(o) (*(const uint32_t *)(p + (o)))
@@ -2132,24 +2305,8 @@ typedef struct {
 
 static void over_texture(HvVulkan *v, uint32_t task, Obj *o);
 
-static void nan_watch(HvVulkan *v, struct Obj *o, const char *name);
-static struct Obj *c3x_source; /* debugging the NaN background */
-static const char *c3x_name = "the c3x draw's source texture";
 static void end_pass(HvVulkan *v, State *s) {
-    if (s->in_pass) {
-        rendering_end(v);
-        if (c3x_source) barrier(v), nan_watch(v, c3x_source, c3x_name), c3x_source = NULL, c3x_name = "the c3x draw's source texture";
-        if (v->nan_pass_left > 0 && s->labels[0]) { /* debugging the black background: which pass writes NaN */
-            for (uint32_t i = 0; i < s->nformats && i < MTLD_MAX_ATTACHMENTS; i++) {
-                Obj *t = s->rt[i];
-                if (!t || t->w < 64 || t->format != VK_FORMAT_R16G16B16A16_SFLOAT || v->nan_pending >= 16) continue;
-                v->nan_pass_left--;
-                barrier(v);
-                nan_watch(v, t, s->labels);
-                if (v->nan_pending) v->nan_check[v->nan_pending - 1].quiet = 1;
-            }
-        }
-    }
+    if (s->in_pass) rendering_end(v);
     s->in_pass = 0;
 }
 
@@ -2731,6 +2888,7 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
                 for (uint32_t ri = 0; ri < s->nformats; ri++)
                     if (s->rt[ri] && s->rt[ri]->surf == o->surf) { in_rt = 1; break; }
                 if (!in_rt) ensure_surface_uploaded(v, o->surf);
+                if (o->surf_shadow) sync_shadow_from_surf(v, o);
             }
         }
     }
@@ -2761,7 +2919,7 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
         } else if (pp->bindings[k].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
             Obj *o = local >= 32 && local < 160 ? (frag ? s->ftex[local - 32] : s->vtex[local - 32]) : NULL;
             VkImageView view = v->dummy_storage_view;
-            VkFormat imgf = o && o->kind == 2 ? (o->surf ? o->surf->format : o->format) : VK_FORMAT_UNDEFINED;
+            VkFormat imgf = o && o->kind == 2 ? (o->surf && !o->surf_shadow ? o->surf->format : o->format) : VK_FORMAT_UNDEFINED;
             VkFormat sfmt = o && o->kind == 2 ? storage_format(v, o->format) : VK_FORMAT_UNDEFINED;
             if (o && o->kind == 2 && o->image && storage_format(v, imgf) && sfmt) {
                 VkImageView sv = make_view_for(v, o->image, sfmt, o->base_mip, 1);
@@ -2829,84 +2987,6 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
             vkCmdSetStencilReference(v->cb, face, s->stencil_ref[f]);
         }
     }
-    { /* debugging the flicker (SPIRV_DIR/drawlog): the next draws, with their target, scissor and stencil */
-        static int left = -1;
-        static time_t checked;
-        time_t now = time(NULL);
-        if (now != checked) {
-            checked = now;
-            char df[600];
-            snprintf(df, sizeof df, "%s/drawlog", v->spirv_dir);
-            if (!access(df, F_OK)) unlink(df), left = 400;
-        }
-        if (left > 0) {
-            left--;
-            /* and, for the hello lettering (Tcma pipelines), its mask and result as images */
-            if (((strstr(pp->d.label, "PRGhAXm_TimgA2Xhfcu_Isrc") && s->rt[0] && !s->rt[0]->surf && s->rt[0]->w == 1280) ||
-                 strstr(pp->d.label, "Tc3x")) && !v->dump_obj && v->dumped < 8) {
-                Obj *m = NULL;
-                for (int i = 0; i < 8 && !m; i++) if (s->ftex[i] && s->ftex[i]->kind == 2 && s->ftex[i]->image && s->ftex[i]->w > 64) m = s->ftex[i];
-                v->dump_obj = (v->dumped % 2 == 0 && m) ? m : s->rt[0];
-                say(v, "draw: dumping %s of %s: %ux%u format %d a8 %d", v->dump_obj == m ? "mask" : "target", pp->d.label,
-                    v->dump_obj ? v->dump_obj->w : 0, v->dump_obj ? v->dump_obj->h : 0, v->dump_obj ? v->dump_obj->format : -1,
-                    v->dump_obj ? v->dump_obj->a8 : -1);
-            }
-            const MtldDepthStencil *d = s->ds_obj && s->ds_obj->kind == 8 ? s->ds_obj->ds : NULL;
-            say(v, "draw: exec %llu task %u into %s %llu %ux%u: %s scissor %s(tag %u) %d,%d %ux%u viewport(tag %u) %.0f,%.0f %.0fx%.0f cull %u front %u stencil %s fmt %d ref %u",
-                (unsigned long long)v->exec_serial, task, s->rt[0] && s->rt[0]->surf ? "surface" : "texture",
-                s->rt[0] && s->rt[0]->surf ? (unsigned long long)s->rt[0]->surf->mapping : 0ull, s->width, s->height,
-                pp->d.label[0] ? pp->d.label : pp->fname, s->has_scissor ? "set" : "none", s->scissor_tag,
-                sc.offset.x, sc.offset.y, sc.extent.width, sc.extent.height, s->viewport_tag, vp.x, vp.y, vp.width, vp.height,
-                s->cull, s->front, d && (d->stencil_front || d->stencil_back) ? "on" : "off",
-                s->stencil_format, s->stencil_ref[0]);
-            { /* the textures it samples */
-                char tx[400] = "";
-                for (uint32_t k = 0; k < pp->nbindings && strlen(tx) < 300; k++) {
-                    int b2 = pp->bindings[k].binding, frag = b2 >= FRAG_BASE, local = frag ? b2 - FRAG_BASE : b2;
-                    if (pp->bindings[k].type != VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE || local < 32 || local >= 160) continue;
-                    Obj *o = frag ? s->ftex[local - 32] : s->vtex[local - 32];
-                    snprintf(tx + strlen(tx), sizeof tx - strlen(tx), " [%d: %s %ux%u f%d%s gpu_wrote %d host_valid %d", local,
-                             !o ? "none" : o->kind != 2 ? "not a texture" : o->surf ? "surface" : "texture", o ? o->w : 0, o ? o->h : 0,
-                             o ? (int)o->format : -1, o && o->surf ? (o->surf->gpu_owned ? " gpu" : " cpu") : "",
-                             o ? o->gpu_wrote : 0, o ? o->host_valid : 0);
-                    if (o && o->over)
-                        snprintf(tx + strlen(tx), sizeof tx - strlen(tx), " over buf %p+%llu row %llu, buf gpu_wrote %d stale %d version %llu/%llu",
-                                 (void *)o->over, (unsigned long long)o->over_offset, (unsigned long long)o->over_row, o->over->gpu_wrote,
-                                 o->over->host_stale, (unsigned long long)o->copied_version, (unsigned long long)o->over->version);
-                    snprintf(tx + strlen(tx), sizeof tx - strlen(tx), "]");
-                }
-                for (uint32_t k = 0; k < pp->nbindings && strlen(tx) < 360; k++) {
-                    int b2 = pp->bindings[k].binding, frag = b2 >= FRAG_BASE, local = frag ? b2 - FRAG_BASE : b2;
-                    if (pp->bindings[k].type != VK_DESCRIPTOR_TYPE_SAMPLER || local < 160 || local >= 176) continue;
-                    Obj *o = frag ? s->fsamp[local - 160] : s->vsamp[local - 160];
-                    snprintf(tx + strlen(tx), sizeof tx - strlen(tx), " {sampler %d: %s unnorm %d}", local,
-                             !o ? "none" : o->kind == 3 ? "made" : "kind?", o && o->kind == 3 ? o->unnorm_sampler : -1);
-                }
-                if (tx[0]) say(v, "draw:   samples%s", tx);
-            }
-            /* and where its vertices are: the position attribute of the first few */
-            if (pp->d.nattributes && s->width >= 400) {
-                const MtldAttribute *at = &pp->d.attributes[0];
-                uint32_t b = at->buffer < 31 ? at->buffer : 0, stride = b < MTLD_MAX_LAYOUTS ? pp->d.layouts[b].stride : 0;
-                Obj *vb = s->vbuf[b].o;
-                char t[300] = "";
-                if (!vb || vb->kind != 1 || !vb->map) snprintf(t, sizeof t, " (no map: %s)", vb ? "buffer" : "none");
-                if (vb && vb->kind == 1 && vb->map && stride) {
-                    for (uint64_t k = 0; k < 4 && k < (args.indexed ? 4 : args.count); k++) {
-                        uint64_t o = s->vbuf[b].off + (args.indexed ? k : args.first + k) * (uint64_t)stride + at->offset;
-                        if (o + 8 > vb->length) break;
-                        float xy[2], uv[4] = {0};
-                        memcpy(xy, (uint8_t *)vb->map + o, 8);
-                        if (stride >= 32 && o + 32 <= vb->length) memcpy(uv, (uint8_t *)vb->map + o + 16, 16);
-                        snprintf(t + strlen(t), sizeof t - strlen(t), " (%.1f,%.1f|%.3f,%.3f,%.3f,%.3f)", xy[0], xy[1], uv[0], uv[1], uv[2], uv[3]);
-                    }
-                }
-                say(v, "draw:   vertices: %llu from %llu, attr0 fmt %u buffer %u off %u stride %u, %s at %llu of %llu%s", (unsigned long long)args.count,
-                    (unsigned long long)args.first, at->format, b, at->offset, stride, vb ? "buffer" : "inline/none",
-                    (unsigned long long)s->vbuf[b].off, vb ? (unsigned long long)vb->length : 0ull, t);
-            }
-        }
-    }
     if (!args.indexed) {
         vkCmdDraw(v->cb, (uint32_t)args.count, (uint32_t)args.instances, (uint32_t)args.first, (uint32_t)args.first_instance);
     } else {
@@ -2951,12 +3031,6 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
     }
     if (pp->has_rw_buf) v->cur_exec_wrote_buf = 1;
     v->draws++;
-    if (v->nan_pass_left > 0) {
-        const char *nm = pp->d.label[0] ? pp->d.label : pp->fname;
-        const char *sh = strncmp(nm, "com.apple.coreanimation.", 24) ? nm : nm + 24;
-        if (!strstr(s->labels, sh) && strlen(s->labels) + strlen(sh) + 2 < sizeof s->labels)
-            strcat(s->labels, s->labels[0] ? " " : ""), strcat(s->labels, sh);
-    }
     if (s->rt[0] && s->rt[0]->surf && s->rt[0]->w >= 640) {
         snprintf(v->last_scanout_pipe, sizeof v->last_scanout_pipe, "%s", pp->d.label[0] ? pp->d.label : pp->fname);
     }
@@ -3004,68 +3078,6 @@ typedef struct {
 } CState;
 
 /* 200 {threadgroups, threads per group} and 202 {threads, threads per group}, MTLSizes of three u64. */
-/* Debugging the black/white background: which kernel writes NaN. After a dispatch, its half-float storage textures are
-   copied to buffers; once that submit is done (checked at the next exec) their NaNs are counted and logged. */
-static uint8_t half_byte(uint16_t h);
-static void nan_scan(HvVulkan *v) {
-    uint32_t keep = 0;
-    for (uint32_t i = 0; i < v->nan_pending; i++) {
-        if (v->nan_check[i].seq > v->submit_seq) { v->nan_check[keep++] = v->nan_check[i]; continue; }
-        wait_for_seq(v, v->nan_check[i].seq);
-        const uint16_t *h = v->nan_check[i].map;
-        uint64_t n = (uint64_t)v->nan_check[i].w * v->nan_check[i].h * (v->nan_check[i].bpp / 2), nan = 0, big = 0;
-        for (uint64_t k = 0; k < n; k++) {
-            uint16_t e = (h[k] >> 10) & 31;
-            if (e == 31) nan++;
-            else if (e >= 15 && !(h[k] & 0x8000)) big++;
-        }
-        if (!strncmp(v->nan_check[i].name, "dump ", 5) && v->nan_check[i].bpp == 8) { /* debugging the grey strip */
-            char path[800];
-            snprintf(path, sizeof path, "%s/../shots/tex-%ux%u-%llu-%s.ppm", v->spirv_dir, v->nan_check[i].w, v->nan_check[i].h,
-                     (unsigned long long)v->nan_check[i].serial, v->nan_check[i].name + 5);
-            FILE *f = fopen(path, "wb");
-            if (f) {
-                fprintf(f, "P6\n%u %u\n255\n", v->nan_check[i].w, v->nan_check[i].h);
-                for (uint64_t k = 0; k < (uint64_t)v->nan_check[i].w * v->nan_check[i].h; k++) {
-                    uint8_t o[3] = {half_byte(h[k * 4]), half_byte(h[k * 4 + 1]), half_byte(h[k * 4 + 2])};
-                    fwrite(o, 1, 3, f);
-                }
-                fclose(f);
-            }
-        }
-        if (v->nan_check[i].quiet && v->nan_check[i].w == 1280 && v->nan_check[i].h == 720) { /* debugging the grey strip */
-            static uint64_t last;
-            uint64_t px;
-            memcpy(&px, h + ((size_t)360 * 1280 + 150) * 4, 8);
-            static int told;
-            if (px != last && told++ < 80)
-                say(v, "strip pixel: exec %llu %s: %04x %04x %04x %04x", (unsigned long long)v->nan_check[i].serial, v->nan_check[i].name,
-                    (unsigned)(px & 0xffff), (unsigned)(px >> 16 & 0xffff), (unsigned)(px >> 32 & 0xffff), (unsigned)(px >> 48));
-            last = px;
-        }
-        if (v->nan_check[i].quiet && !nan) { vkUnmapMemory(v->dev, v->nan_check[i].mem), vkDestroyBuffer(v->dev, v->nan_check[i].buf, NULL), vkFreeMemory(v->dev, v->nan_check[i].mem, NULL); continue; }
-        if (v->nan_check[i].quiet && v->nan_pass_told++ > 60) v->nan_pass_left = 0;
-        say(v, "%s check: exec %llu kernel %s wrote %ux%u (format %d): %llu NaN/inf, %llu above 1 of %llu",
-            v->nan_check[i].quiet ? "pass" : "dispatch", (unsigned long long)v->nan_check[i].serial, v->nan_check[i].name, v->nan_check[i].w, v->nan_check[i].h, v->nan_check[i].f,
-            (unsigned long long)nan, (unsigned long long)big, (unsigned long long)n);
-        vkUnmapMemory(v->dev, v->nan_check[i].mem), vkDestroyBuffer(v->dev, v->nan_check[i].buf, NULL), vkFreeMemory(v->dev, v->nan_check[i].mem, NULL);
-    }
-    v->nan_pending = keep;
-}
-static void nan_watch(HvVulkan *v, Obj *o, const char *name) {
-    if (!o || o->kind != 2 || !o->image || o->samples > 1 || v->nan_pending >= 16) return;
-    uint32_t bpp = o->format == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : o->format == VK_FORMAT_R16G16_SFLOAT ? 4 : o->format == VK_FORMAT_R16_SFLOAT ? 2 : 0;
-    if (!bpp) return;
-    struct NanCheck *c = &v->nan_check[v->nan_pending];
-    memset(c, 0, sizeof *c);
-    if (make_buffer(v, (VkDeviceSize)o->w * o->h * bpp, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &c->buf, &c->mem, &c->map)) return;
-    VkBufferImageCopy bc = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, o->base_mip, 0, 1}, .imageExtent = {o->w, o->h, 1}};
-    vkCmdCopyImageToBuffer(v->cb, o->image, VK_IMAGE_LAYOUT_GENERAL, c->buf, 1, &bc);
-    c->seq = v->submit_seq + 1, c->serial = v->exec_serial, c->w = o->w, c->h = o->h, c->bpp = bpp, c->f = o->format;
-    snprintf(c->name, sizeof c->name, "%s", name);
-    v->nan_pending++;
-}
-
 static void dispatch(HvVulkan *v, CState *c, uint32_t task, uint32_t tag, const uint8_t *p, uint32_t size) {
     Pipe *pp = c->pipe_obj && c->pipe_obj->kind == 7 ? c->pipe_obj->pipe : NULL;
     if (size < 48 || !pp || pp->broken) {
@@ -3094,13 +3106,20 @@ static void dispatch(HvVulkan *v, CState *c, uint32_t task, uint32_t tag, const 
     if (!groups[0] || !groups[1] || !groups[2]) return;
     VkPipeline pl = compute_variant(v, pp, spec);
     if (!pl) { v->dispatches_skipped++; return; }
-    for (uint32_t k = 0; k < pp->nbindings; k++)
-        if (pp->bindings[k].type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE && pp->bindings[k].binding >= 32 && pp->bindings[k].binding < 160) {
-            Obj *o = c->tex[pp->bindings[k].binding - 32];
+    for (uint32_t k = 0; k < pp->nbindings; k++) {
+        if (pp->bindings[k].binding < 32 || pp->bindings[k].binding >= 160) continue;
+        Obj *o = c->tex[pp->bindings[k].binding - 32];
+        if (pp->bindings[k].type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) {
             over_texture(v, task, o);
             ensure_texture_uploaded(v, task, o);
-            if (o && o->kind == 2 && o->surf) ensure_surface_uploaded(v, o->surf);
+            if (o && o->kind == 2 && o->surf) {
+                ensure_surface_uploaded(v, o->surf);
+                if (o->surf_shadow) sync_shadow_from_surf(v, o);
+            }
+        } else if (pp->bindings[k].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
+            if (o && o->kind == 2 && o->surf_shadow) sync_shadow_from_surf(v, o);
         }
+    }
     VkDescriptorSetAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = v->dpool,
                                       .descriptorSetCount = 1, .pSetLayouts = &pp->set_layout};
     VkDescriptorSet set;
@@ -3127,13 +3146,13 @@ static void dispatch(HvVulkan *v, CState *c, uint32_t task, uint32_t tag, const 
         } else if (pp->bindings[k].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
             Obj *o = b2 >= 32 && b2 < 160 ? c->tex[b2 - 32] : NULL;
             VkImageView view = v->dummy_storage_view;
-            VkFormat imgf = o && o->kind == 2 ? (o->surf ? o->surf->format : o->format) : VK_FORMAT_UNDEFINED;
+            VkFormat imgf = o && o->kind == 2 ? (o->surf && !o->surf_shadow ? o->surf->format : o->format) : VK_FORMAT_UNDEFINED;
             VkFormat sfmt = o && o->kind == 2 ? storage_format(v, o->format) : VK_FORMAT_UNDEFINED;
             if (o && o->kind == 2 && o->image && storage_format(v, imgf) && sfmt) {
                 VkImageView sv = make_view_for(v, o->image, sfmt, o->base_mip, 1);
                 if (sv) view = sv, bury(v, G_VIEW, (uint64_t)sv);
                 o->gpu_wrote = 1;
-                if (o->surf) o->surf->gpu_owned = 1, o->surf->drawn = 1, o->surf->writeback_needed = 1, o->surf->gpu_gen++;
+                if (o->surf && !o->surf_shadow) o->surf->gpu_owned = 1, o->surf->drawn = 1, o->surf->writeback_needed = 1, o->surf->gpu_gen++;
             } else v->writes_lost++;
             ii[k] = (VkDescriptorImageInfo){.imageView = view, .imageLayout = VK_IMAGE_LAYOUT_GENERAL};
             w[k].pImageInfo = &ii[k];
@@ -3155,14 +3174,11 @@ static void dispatch(HvVulkan *v, CState *c, uint32_t task, uint32_t tag, const 
     vkCmdBindDescriptorSets(v->cb, VK_PIPELINE_BIND_POINT_COMPUTE, pp->layout, 0, 1, &set, 0, NULL);
     vkCmdDispatch(v->cb, groups[0], groups[1], groups[2]);
     barrier(v);
-    if (v->nan_left > 0) {
-        v->nan_left--;
-        for (uint32_t k = 0; k < pp->nbindings; k++)
-            if (pp->bindings[k].type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) {
-                int b2 = pp->bindings[k].binding;
-                nan_watch(v, b2 >= 32 && b2 < 160 ? c->tex[b2 - 32] : NULL, pp->d.label[0] ? pp->d.label : pp->fname);
-            }
-        barrier(v);
+    for (uint32_t k = 0; k < pp->nbindings; k++) {
+        if (pp->bindings[k].type != VK_DESCRIPTOR_TYPE_STORAGE_IMAGE ||
+            pp->bindings[k].binding < 32 || pp->bindings[k].binding >= 160) continue;
+        Obj *o = c->tex[pp->bindings[k].binding - 32];
+        if (o && o->kind == 2 && o->surf_shadow && o->surf) sync_shadow_to_surf(v, o);
     }
     if (pp->has_rw_buf) v->cur_exec_wrote_buf = 1;
     v->dispatches++;
@@ -3322,6 +3338,7 @@ static void blit(HvVulkan *v, uint32_t task, uint32_t tag, const uint8_t *p, uin
     case 300: { /* buffer to texture: {buffer, texture, offset, row, image, size xyz, origin xyz, slice, level} */
         if (!a || a->kind != 1 || !b || b->kind != 2 || size < 0x54) break;
         if (U16(0x52) >= (b->mips ? b->mips : 1)) break;
+        if (b->surf_shadow) sync_shadow_from_surf(v, b);
         refresh_buffer(v, task, a, 1);
         uint32_t bpp = format_bytes(b->format);
         VkBufferImageCopy c = {.bufferOffset = U64(8), .bufferRowLength = (uint32_t)(U64(0x10) / bpp),
@@ -3332,7 +3349,9 @@ static void blit(HvVulkan *v, uint32_t task, uint32_t tag, const uint8_t *p, uin
             vkCmdCopyBufferToImage(v->cb, a->buffer, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
             a->gpu_use_seq = v->submit_seq + 1;
         }
-        if (b->surf) {
+        if (b->surf_shadow) {
+            sync_shadow_to_surf(v, b);
+        } else if (b->surf) {
             b->surf->gpu_owned = 1, b->surf->drawn = 1, b->surf->gpu_gen++;
             if (video_plane_needs_writeback(b->surf) || (task != 2 && b->surf->bpp < 4))
                 b->surf->writeback_needed = 1;
@@ -3358,7 +3377,10 @@ static void blit(HvVulkan *v, uint32_t task, uint32_t tag, const uint8_t *p, uin
         if (U16(0x52) >= (a->mips ? a->mips : 1)) break;
         over_texture(v, task, a);
         ensure_texture_uploaded(v, task, a);
-        if (a->surf) ensure_surface_uploaded(v, a->surf);
+        if (a->surf) {
+            ensure_surface_uploaded(v, a->surf);
+            if (a->surf_shadow) sync_shadow_from_surf(v, a);
+        }
         uint32_t bpp = format_bytes(a->format);
         VkBufferImageCopy c = {.bufferOffset = U64(0x38), .bufferRowLength = (uint32_t)(U64(0x40) / bpp),
                                .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, a->base_mip + U16(0x52), 0, 1},
@@ -3377,12 +3399,18 @@ static void blit(HvVulkan *v, uint32_t task, uint32_t tag, const uint8_t *p, uin
         if (U16(0x52) >= (a->mips ? a->mips : 1) || U16(0x56) >= (b->mips ? b->mips : 1)) break;
         over_texture(v, task, a);
         ensure_texture_uploaded(v, task, a);
-        if (a->surf) ensure_surface_uploaded(v, a->surf);
+        if (a->surf) {
+            ensure_surface_uploaded(v, a->surf);
+            if (a->surf_shadow) sync_shadow_from_surf(v, a);
+        }
+        if (b->surf_shadow) sync_shadow_from_surf(v, b);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, a->base_mip + U16(0x52), 0, 1}, .srcOffset = {(int32_t)U64(8), (int32_t)U64(0x10), 0},
                          .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, b->base_mip + U16(0x56), 0, 1}, .dstOffset = {(int32_t)U64(0x38), (int32_t)U64(0x40), 0},
                          .extent = {(uint32_t)U64(0x20), (uint32_t)U64(0x28), 1}};
         if (c.extent.width && c.extent.height) vkCmdCopyImage(v->cb, a->image, VK_IMAGE_LAYOUT_GENERAL, b->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-        if (b->surf) {
+        if (b->surf_shadow) {
+            sync_shadow_to_surf(v, b);
+        } else if (b->surf) {
             b->surf->gpu_owned = 1, b->surf->drawn = 1, b->surf->gpu_gen++;
             if (video_plane_needs_writeback(b->surf) || (task != 2 && b->surf->bpp < 4))
                 b->surf->writeback_needed = 1;
@@ -3624,7 +3652,7 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
         if (!(res[i * 2 + 1] & 4)) continue;
         Obj *ro = object(v, res[i * 2], task);
         Surf *sf = ro && ro->kind == 2 ? ro->surf : NULL;
-        if (!sf || !sf->drawn || sf->plane == SURFACE_X420_RGB || !surface_staging(v, sf)) continue;
+        if (!sf || !sf->drawn || is_virtual_plane(sf->plane) || !surface_staging(v, sf)) continue;
         int dup = 0;
         for (uint32_t k = 0; k < nw; k++) dup |= written[k] == sf;
         if (dup) continue;
@@ -3654,7 +3682,7 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
         }
     }
     for (Surf *sf = v->surfaces; sf && nw < 64; sf = sf->next) {
-        if (!sf->drawn || !sf->writeback_needed || sf->plane == SURFACE_X420_RGB || !sf->image ||
+        if (!sf->drawn || !sf->writeback_needed || is_virtual_plane(sf->plane) || !sf->image ||
             !surface_staging(v, sf)) continue;
         int dup = 0;
         for (uint32_t k = 0; k < nw; k++) dup |= written[k] == sf;
@@ -3685,7 +3713,7 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
         for (uint32_t k = 0; k < nsnap; k++) free(snap[k].before);
         nsnap = 0;
     }
-    int need_sync = nw > 0 || nsnap > 0 || v->dump_obj != NULL || has_priv_sync;
+    int need_sync = nw > 0 || nsnap > 0 || has_priv_sync;
     VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &v->cb};
     if (!need_sync && v->comp_started) {
         vkResetFences(v->dev, 1, &v->fence);
@@ -3769,57 +3797,6 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
             synchronize(v, back, 8 + nb * 4);
             g_win_seen = keep;
             v->written_back += nb;
-        }
-    }
-    if (v->dump_obj && v->shot_dir[0]) { /* debugging: the texture's image as the GPU has it, BGRA as RGB + alpha */
-        Obj *o = v->dump_obj;
-        v->dump_obj = NULL;
-        VkBuffer b;
-        VkDeviceMemory mm;
-        void *map;
-        int half = o->format == VK_FORMAT_R16G16B16A16_SFLOAT; /* RGhA: eight bytes a pixel, shown as bytes */
-        VkDeviceSize sz = (VkDeviceSize)o->w * o->h * (half ? 8 : 4);
-        if (o->image && !make_buffer(v, sz, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &b, &mm, &map)) {
-            int was;
-            oneshot_begin(v, &was);
-            barrier(v);
-            VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {o->w, o->h, 1}};
-            vkCmdCopyImageToBuffer(v->cb, o->image, VK_IMAGE_LAYOUT_GENERAL, b, 1, &c);
-            barrier(v);
-            oneshot_end(v, was);
-            char path[700];
-            snprintf(path, sizeof path, "%s/tex-%ux%u-%d.pam", v->shot_dir, o->w, o->h, v->dumped++);
-            FILE *f = fopen(path, "wb");
-            if (f) {
-                fprintf(f, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", o->w, o->h);
-                const uint8_t *q = map;
-                for (uint64_t i = 0; i < (uint64_t)o->w * o->h; i++) {
-                    uint8_t px[4] = {q[i * 4 + 2], q[i * 4 + 1], q[i * 4], q[i * 4 + 3]};
-                    if (half) {
-                        const uint16_t *hq = (const uint16_t *)q + i * 4;
-                        px[0] = half_byte(hq[0]), px[1] = half_byte(hq[1]), px[2] = half_byte(hq[2]), px[3] = half_byte(hq[3]);
-                    }
-                    fwrite(px, 1, 4, f);
-                }
-                fclose(f);
-                /* and the buffer's bytes under it, as the texture would read them */
-                snprintf(path, sizeof path, "%s/buf-%ux%u-%d.pam", v->shot_dir, o->w, o->h, v->dumped - 1);
-                FILE *g = fopen(path, "wb");
-                if (g && o->over && o->over->map) {
-                    fprintf(g, "P7\nWIDTH %u\nHEIGHT %u\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n", o->w, o->h);
-                    for (uint32_t y = 0; y < o->h; y++)
-                        for (uint32_t x = 0; x < o->w; x++) {
-                            const uint8_t *r = (const uint8_t *)o->over->map + o->over_offset + y * o->over_row + x * 4;
-                            uint8_t px[4] = {r[2], r[1], r[0], r[3]};
-                            fwrite(px, 1, 4, g);
-                        }
-                }
-                if (g) fclose(g);
-                say(v, "dumped texture %ux%u (row %llu, offset %llu, format %d) to %s", o->w, o->h, (unsigned long long)o->over_row,
-                    (unsigned long long)o->over_offset, o->format, path);
-            }
-            vkDestroyBuffer(v->dev, b, NULL);
-            vkFreeMemory(v->dev, mm, NULL);
         }
     }
     dig(v);
@@ -4024,15 +4001,6 @@ static int vulkan_init(HvVulkan *v) {
     v->comp_started = pthread_create(&v->comp_thread, NULL, comp_worker, v) == 0;
     bind_slot(v, 0);
     forget_old_translations(v);
-    { /* testing the translator on the device: SPIRV_DIR/plain-pow, SPIRV_DIR/plain-div turn its Adreno workarounds off */
-        char tf[600];
-        snprintf(tf, sizeof tf, "%s/plain-pow", v->spirv_dir);
-        if (!access(tf, F_OK)) setenv("AIR2SPV_PLAIN_POW", "1", 1), say(v, "translating pow plainly");
-        snprintf(tf, sizeof tf, "%s/opt-1", v->spirv_dir);
-        if (!access(tf, F_OK)) setenv("AIR2SPV_OPT", "1", 1), say(v, "translating at -O1");
-        snprintf(tf, sizeof tf, "%s/plain-div", v->spirv_dir);
-        if (!access(tf, F_OK)) setenv("AIR2SPV_PLAIN_DIV", "1", 1), say(v, "translating divisions plainly");
-    }
     char cpath[600];
     snprintf(cpath, sizeof cpath, "%s/pipeline-cache.bin", v->spirv_dir);
     size_t clen = 0;
@@ -4096,18 +4064,6 @@ static int vulkan_init(HvVulkan *v) {
     snprintf(flag, sizeof flag, "%s/no-dest", v->spirv_dir); /* or this file, for the app */
     v->no_dest = getenv("TRILITH_VK_NO_DEST") != NULL || !access(flag, F_OK);
     if (v->no_dest) say(v, "not copying render targets for shaders that read them");
-    snprintf(flag, sizeof flag, "%s/scanout-log", v->spirv_dir);
-    v->scanout_log = !access(flag, F_OK);
-    snprintf(flag, sizeof flag, "%s/dispatchlog", v->spirv_dir);
-    v->nan_left = !access(flag, F_OK) ? 200 : 0;
-    if (v->nan_left) say(v, "checking the first %d dispatches for NaN output", v->nan_left);
-    v->nan_pass_left = v->nan_left ? 4000 : 0;
-    snprintf(flag, sizeof flag, "%s/shots", v->spirv_dir); /* or this file, for the app: shots in SPIRV_DIR/../shots */
-    if (!v->shot_dir[0] && !access(flag, F_OK)) {
-        snprintf(v->shot_dir, sizeof v->shot_dir, "%s/../shots", v->spirv_dir);
-        mkdir(v->shot_dir, 0755);
-        say(v, "writing the shown surface to %s every 5 s", v->shot_dir);
-    }
     snprintf(flag, sizeof flag, "%s/isolate", v->spirv_dir);
     FILE *isf = fopen(flag, "r");
     if (isf) {
@@ -4315,10 +4271,6 @@ static void capture_scanout(HvVulkan *v, Surf *sf) {
                             (sf->w == v->scanout_w && sf->h == v->scanout_h && out_bpp == v->scanout_bpp &&
                              (lost_band || (v->scanout_detail >= min_coverage && detail * 3 < v->scanout_detail)) &&
                              now - v->scanout_ms < (interactive ? 120ull : 750ull)));
-    if (v->scanout_log)
-        say(v, "scanout %llu surface %llu exec %llu hash %08x lit %u/%u/%u/%u detail %u%s",
-            (unsigned long long)v->swaps, (unsigned long long)sf->mapping, (unsigned long long)v->exec_serial,
-            hash, lit[0], lit[1], lit[2], lit[3], detail, corrupted ? " noise" : stale_boot ? " stale boot" : hold ? " held" : "");
     if (hold) {
         v->held_mapping = sf->mapping, v->held_ms = now;
         return;
@@ -4465,56 +4417,6 @@ static void update_frame(HvVulkan *v) {
     v->frame_ready = 1;
 }
 
-/* Debugging (SPIRV_DIR/dumpall): every live surface as the GPU holds it, to SHOT_DIR/surf-ID-WxH.ppm. */
-static void dump_all_surfaces(HvVulkan *v) {
-    drain_in_flight(v);
-    for (Surf *sf = v->surfaces; sf; sf = sf->next) {
-        if (sf->w < 32 || sf->h < 32 || !sf->image || !readback(v, sf)) continue;
-        char path[700];
-        snprintf(path, sizeof path, "%s/surf-%llu-%ux%u-b%u%s.ppm", v->shot_dir, (unsigned long long)sf->mapping, sf->w, sf->h, sf->bpp,
-                 sf->gpu_owned ? "-gpu" : "");
-        FILE *f = fopen(path, "wb");
-        if (!f) continue;
-        fprintf(f, "P6\n%u %u\n255\n", sf->w, sf->h);
-        const uint8_t *in = sf->staging_map;
-        uint8_t *row = malloc((size_t)sf->w * 3);
-        for (uint32_t y = 0; row && y < sf->h; y++) {
-            for (uint32_t x = 0; x < sf->w; x++) {
-                size_t i = (size_t)y * sf->w + x;
-                uint8_t *o = row + x * 3;
-                if (sf->bpp == 4) o[0] = in[i * 4 + 2], o[1] = in[i * 4 + 1], o[2] = in[i * 4];
-                else if (sf->bpp == 8) {
-                    const uint16_t *px = (const uint16_t *)(in + i * 8);
-                    o[0] = half_byte(px[0]), o[1] = half_byte(px[1]), o[2] = half_byte(px[2]);
-                } else o[0] = o[1] = o[2] = in[i * sf->bpp];
-            }
-            fwrite(row, 1, (size_t)sf->w * 3, f);
-        }
-        free(row);
-        fclose(f);
-        if (sf->bpp == 8) { /* debugging the black background: NaN and infinite halves, which the dump shows white */
-            uint64_t nan = 0, inf = 0, one = 0;
-            const uint16_t *hp = (const uint16_t *)in;
-            for (size_t i = 0; i < (size_t)sf->w * sf->h * 4; i++) {
-                uint16_t q = hp[i];
-                if ((q & 0x7c00) == 0x7c00) { if (q & 0x3ff) nan++; else inf++; }
-                else if ((q & 0x7fff) == 0x3c00) one++;
-            }
-            say(v, "dump: surface %llu %ux%u halves: %llu NaN, %llu infinite, %llu exactly 1; first pixel %04x %04x %04x %04x",
-                (unsigned long long)sf->mapping, sf->w, sf->h, (unsigned long long)nan, (unsigned long long)inf, (unsigned long long)one,
-                hp[0], hp[1], hp[2], hp[3]);
-        }
-        if (sf->bpp == 4) { /* and the alpha, where text on a transparent layer shows */
-            snprintf(path, sizeof path, "%s/surf-%llu-%ux%u-alpha.pgm", v->shot_dir, (unsigned long long)sf->mapping, sf->w, sf->h);
-            FILE *a = fopen(path, "wb");
-            if (!a) continue;
-            fprintf(a, "P5\n%u %u\n255\n", sf->w, sf->h);
-            for (size_t i = 0; i < (size_t)sf->w * sf->h; i++) fputc(in[i * 4 + 3], a);
-            fclose(a);
-        }
-    }
-}
-
 /* ---- hv_pvg_metal_* ---- */
 typedef struct {
     int kind; /* 1 Vulkan, 2 recorder */
@@ -4539,8 +4441,6 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         v->trace_left = getenv("TRILITH_VK_TRACE") ? atoi(getenv("TRILITH_VK_TRACE")) : 0;
         const char *dir = getenv("TRILITH_SPIRV_DIR");
         snprintf(v->spirv_dir, sizeof v->spirv_dir, "%s", dir ? dir : ".");
-        const char *shot = getenv("TRILITH_PVG_SHOTS");
-        if (shot) snprintf(v->shot_dir, sizeof v->shot_dir, "%s", shot), mkdir(shot, 0755);
         if (vulkan_init(v)) {
             say(v, "not available: drawing nothing");
             pthread_mutex_destroy(&v->scanout_lock);
@@ -4700,7 +4600,7 @@ static void synchronize(HvVulkan *v, const uint32_t *a, uint32_t n) {
             guest_buffer_copy(v, a[0], o, 1);
             v->synchronized++;
         } else if (o->kind == 2 && o->surf) {
-            if (o->surf->plane == SURFACE_X420_RGB || !readback(v, o->surf)) continue;
+            if (is_virtual_plane(o->surf->plane) || !readback(v, o->surf)) continue;
             surface_copy(v, o->surf, 1);
             o->surf->hash = surface_hash(v, o->surf);
             invalidate_surface_aliases(v, o->surf);
@@ -4799,7 +4699,6 @@ static void sync_screen_buffers(HvVulkan *v, Surf *shown) {
     v->screen_sync_gen = shown->gpu_gen;
 }
 
-static uint8_t half_byte(uint16_t h);
 static void submit_locked(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, uint32_t len);
 static void unmap_locked(HvVulkan *v, uint32_t mapping);
 
@@ -4853,7 +4752,6 @@ void hv_pvg_metal_submit(HvPvgMetal *m, HvPvgLite *lite, uint32_t ch, uint32_t *
 }
 
 static void submit_locked(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, uint32_t len) {
-    if (v->nan_pending) nan_scan(v);
     uint32_t op = cmd[0] & 0xffff, skip = (cmd[0] >> 16) * 8;
     {
         struct timespec ts;
@@ -4911,73 +4809,9 @@ static void submit_locked(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *c
             if (op == 8 && n >= 16) {
                 v->swaps++;
                 uint64_t shown = (uint64_t)args[3] << 32 | args[2];
-                time_t t = time(NULL);
                 Surf *shown_surf = surface(v, shown);
                 capture_scanout(v, shown_surf);
                 sync_screen_buffers(v, shown_surf);
-                { /* debugging the flicker (SPIRV_DIR/swapdump): the next 80 swapped frames, small, to SPIRV_DIR/../swaps */
-                    static int left;
-                    static time_t checked;
-                    time_t now = time(NULL);
-                    if (now != checked) {
-                        checked = now;
-                        char df[600];
-                        snprintf(df, sizeof df, "%s/swapdump", v->spirv_dir);
-                        if (!access(df, F_OK)) {
-                            unlink(df), left = 80;
-                            char dd[600];
-                            snprintf(dd, sizeof dd, "%s/../swaps", v->spirv_dir);
-                            mkdir(dd, 0755);
-                        }
-                    }
-                    if (left > 0 && shown_surf && shown_surf->w >= 640 && readback(v, shown_surf)) {
-                        left--;
-                        char path[700];
-                        snprintf(path, sizeof path, "%s/../swaps/swap-%05llu-s%llu-x%llu.ppm", v->spirv_dir, (unsigned long long)v->swaps,
-                                 (unsigned long long)shown, (unsigned long long)v->exec_serial);
-                        FILE *f = fopen(path, "wb");
-                        if (f) {
-                            uint32_t W = shown_surf->w / 4, H = shown_surf->h / 4;
-                            fprintf(f, "P6\n%u %u\n255\n", W, H);
-                            const uint8_t *in = shown_surf->staging_map;
-                            for (uint32_t y = 0; y < H; y++)
-                                for (uint32_t x = 0; x < W; x++) {
-                                    size_t i = (size_t)(y * 4) * shown_surf->w + x * 4;
-                                    uint8_t o[3];
-                                    if (shown_surf->bpp == 4) o[0] = in[i * 4 + 2], o[1] = in[i * 4 + 1], o[2] = in[i * 4];
-                                    else {
-                                        const uint16_t *px = (const uint16_t *)(in + i * 8);
-                                        o[0] = half_byte(px[0]), o[1] = half_byte(px[1]), o[2] = half_byte(px[2]);
-                                    }
-                                    fwrite(o, 1, 3, f);
-                                }
-                            fclose(f);
-                        }
-                    }
-                }
-                if (!v->shot_dir[0] && t - v->last_shot >= 5) { /* SPIRV_DIR/shots made while running */
-                    char sf2[600];
-                    snprintf(sf2, sizeof sf2, "%s/shots", v->spirv_dir);
-                    if (!access(sf2, F_OK)) snprintf(v->shot_dir, sizeof v->shot_dir, "%s/../shots", v->spirv_dir), mkdir(v->shot_dir, 0755);
-                    else v->last_shot = t;
-                }
-                if (v->shot_dir[0] && t - v->last_shot >= 5) {
-                    v->last_shot = t;
-                    char df[600];
-                    snprintf(df, sizeof df, "%s/dumpall", v->spirv_dir);
-                    if (!access(df, F_OK)) dump_all_surfaces(v);
-                    Surf *sf = surface(v, shown);
-                    say(v, "swap to surface %llu (%s, %ux%u); prims 0:%llu 1:%llu 2:%llu 3:%llu 4:%llu other:%llu", (unsigned long long)shown,
-                        sf ? "known" : "unknown", sf ? sf->w : 0, sf ? sf->h : 0, (unsigned long long)v->prims[0], (unsigned long long)v->prims[1],
-                        (unsigned long long)v->prims[2], (unsigned long long)v->prims[3], (unsigned long long)v->prims[4], (unsigned long long)v->prims[7]);
-                    if (sf && sf->plane != SURFACE_X420_RGB && readback(v, sf)) {
-                        surface_copy(v, sf, 1);
-                        sf->hash = surface_hash(v, sf);
-                    }
-                    char name[64];
-                    snprintf(name, sizeof name, "screen-%04ld-s%llu.ppm", (long)(t - v->started), (unsigned long long)shown);
-                    if (sf && sf->w >= 640) pvg_dump_surface(lite, v->shot_dir, shown, name);
-                }
             }
             hv_pvg_lite_command(lite, cmd, len);
         }
@@ -4986,10 +4820,6 @@ static void submit_locked(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *c
     if (t - v->last_log >= 15) {
         v->last_log = t;
         if (v->cache && v->pipelines != v->cache_saved_at) save_cache(v);
-        if (stale_on > 0 || stale_checked[0] || stale_checked[1])
-            say(v, "stale buffers used: gpu-written %llu of %llu checks (%llu KB differ), over 4 MB %llu of %llu (%llu KB)",
-                (unsigned long long)stale_count[0], (unsigned long long)stale_checked[0], (unsigned long long)(stale_bytes[0] >> 10),
-                (unsigned long long)stale_count[1], (unsigned long long)stale_checked[1], (unsigned long long)(stale_bytes[1] >> 10));
         say(v, "%llu execs, %llu passes, %llu draws (%llu skipped: no pass %llu, no pipeline %llu, broken %llu, variant %llu, points/lines %llu, index %llu), %llu pipelines (%llu failed), %llu swaps",
             (unsigned long long)v->execs, (unsigned long long)v->passes, (unsigned long long)v->draws, (unsigned long long)v->draws_skipped,
             (unsigned long long)v->skip_why[0], (unsigned long long)v->skip_why[1], (unsigned long long)v->skip_why[2],
@@ -5105,10 +4935,6 @@ int hv_pvg_metal_frame(HvPvgMetal *m, const uint8_t **pixels, uint32_t *width, u
                     (unsigned long long)untaken, mask, pend, (unsigned long long)v->swaps);
             }
             for (uint64_t k = v->exec_summaries > 24 ? v->exec_summaries - 24 : 0; k < v->exec_summaries; k++) say(v, "last execs: %s", v->sum_ring[k % 24]);
-            if (v->stall_told == 1 && v->shot_dir[0]) {
-                dump_all_surfaces(v);
-                say(v, "surfaces written to %s", v->shot_dir);
-            }
         }
         pthread_mutex_unlock(&v->gpu_lock);
     }

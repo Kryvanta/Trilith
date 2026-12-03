@@ -270,7 +270,6 @@ bool applySignedOffsets(std::vector<uint32_t> &w) {
    compiler fails such a pipeline: the backdrop fill and its gamma were never drawn. Each Fma becomes an FMul and an
    FAdd again, as before. */
 bool splitFma(std::vector<uint32_t> &w) {
-    if (getenv("AIR2SPV_KEEP_FMA")) return true; /* testing */
     uint32_t head[5];
     std::vector<SpvInst> ins;
     if (!splitSpirv(w, head, ins)) return false;
@@ -504,11 +503,11 @@ int trilith_air2spv_compile(const uint8_t *mtlb, size_t mtlb_len, const char *sp
     {
         std::vector<uint32_t> tidy = spv;
         std::string optErr;
-        if (!getenv("AIR2SPV_NO_SPIRV_OPT")) foldBoolSelects(tidy); /* AIR2SPV_NO_SPIRV_OPT: testing */
-        bool optimized = !getenv("AIR2SPV_NO_SPIRV_OPT") && optimizeSpirvSize(tidy, optErr);
+        foldBoolSelects(tidy);
+        bool optimized = optimizeSpirvSize(tidy, optErr);
         std::string tidyErr;
         if (optimized && validateSpirv(tidy, tidyErr)) spv = std::move(tidy);
-        else if (!getenv("AIR2SPV_NO_SPIRV_OPT"))
+        else
             reflCopy += "# spirv-opt -O not used: " + (optimized ? "invalid result: " + tidyErr : optErr.empty() ? std::string("failed") : optErr) + "\n";
     }
 

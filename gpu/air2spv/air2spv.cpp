@@ -650,7 +650,6 @@ struct Translator {
         else if (op == "rint") r = intrinsic(Intrinsic::rint, {a(0)}, t);
         else if (op == "round") r = intrinsic(Intrinsic::round, {a(0)}, t);
         else if (op == "fract") r = B.CreateFSub(a(0), intrinsic(Intrinsic::floor, {a(0)}, t));
-        else if ((op == "powr" || op == "pow") && getenv("AIR2SPV_PLAIN_POW")) r = intrinsic(Intrinsic::pow, {a(0), a(1)}, t);
         else if (op == "powr" || op == "pow") {
             /* Metal's pow on the edges, where a GPU's exp2(y * log2(x)) is not: pow(x, 0) = 1 and pow(0, y > 0) = 0
                (exp2(0 * -inf) is NaN: CoreAnimation's colour matching turned black into NaN, shown black or white),
@@ -755,7 +754,6 @@ struct Translator {
        (r / a) where a transparent pixel has a = 0 and r = 0: Apple's GPUs leave no NaN on screen there, Adreno does
        (black, and the antialiased edges of whatever is drawn over it turn black too). 0 / 0 is 0 here. */
     void guardDivisions() {
-        if (getenv("AIR2SPV_PLAIN_DIV")) return; /* testing */
         std::vector<BinaryOperator *> divs;
         for (Instruction &I : instructions(main))
             if (auto *bo = dyn_cast<BinaryOperator>(&I); bo && bo->getOpcode() == Instruction::FDiv) divs.push_back(bo);
@@ -783,7 +781,6 @@ struct Translator {
        uber shader went from 20 fmas to 1273, many on half vectors) and Adreno's compiler then fails the pipeline:
        the backdrop fill and its gamma were never drawn. Multiplies and adds stay apart. */
     void noContraction() {
-        if (getenv("AIR2SPV_CONTRACT")) return; /* testing */
         std::vector<IntrinsicInst *> fused;
         for (Instruction &I : instructions(main)) {
             if (isa<FPMathOperator>(&I) && I.getFastMathFlags().allowContract()) I.setHasAllowContract(false);
@@ -1069,11 +1066,7 @@ static bool translateAirModule(Module *m, LLVMContext &ctx) {
         PassBuilder pb;
         pb.registerModuleAnalyses(mam); pb.registerCGSCCAnalyses(cam); pb.registerFunctionAnalyses(fam); pb.registerLoopAnalyses(lam);
         pb.crossRegisterProxies(lam, fam, cam, mam);
-        /* AIR2SPV_OPT=0/1/2/3: how hard to optimise (2 by default; a lighter level keeps a big shader's control
-           flow simpler for the SPIR-V backend's structurizer) */
-        const char *lvl = getenv("AIR2SPV_OPT");
-        OptimizationLevel level = lvl && *lvl == '1' ? OptimizationLevel::O1 : lvl && *lvl == '3' ? OptimizationLevel::O3 : OptimizationLevel::O2;
-        ModulePassManager mpm = lvl && *lvl == '0' ? pb.buildO0DefaultPipeline(OptimizationLevel::O0) : pb.buildPerModuleDefaultPipeline(level);
+        ModulePassManager mpm = pb.buildPerModuleDefaultPipeline(OptimizationLevel::O2);
         mpm.run(*m, mam);
     }
     // The optimiser folds `load i32` + bitcast into a load of another type through the word pointer, which the
