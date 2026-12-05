@@ -13,15 +13,23 @@
 - **Điều khiển** bằng màn hình cảm ứng, bàn phím trên điện thoại hoặc chuột và bàn phím đã ghép với Android.
 - **Kết nối mạng** qua Ethernet ảo dùng đường truyền của Android. Radio Wi-Fi và Bluetooth trong macOS chưa được triển khai.
 
+Trilith hiện chưa hỗ trợ chia sẻ tệp hoặc đồng bộ clipboard giữa Android và máy Mac ảo.
+
 ## Màn hình ngoài
 
 Kết nối màn hình ngoài trước khi khởi động macOS. Trilith dùng chế độ đang hoạt động do Android báo, trong giới hạn 3840×2160, và giữ cấu hình đã lưu cho phiên chỉ dùng điện thoại. Nếu cắm màn hình giữa phiên, khởi động lại máy ảo để đổi độ phân giải.
 
 Máy Mac ảo mới mặc định dùng hai lõi CPU để giảm nhiệt khi chạy lâu. Máy đã tạo giữ thiết lập CPU hiện có; có thể đổi trong Settings rồi khởi động lại máy ảo để áp dụng.
 
+## Khôi phục khi cài đặt lỗi
+
+Trước khi khôi phục macOS, kiểm tra dung lượng trống ước tính trên trang Install và cắm sạc điện thoại. Nếu IPSW báo chưa kiểm chứng hoặc bị hỏng, bấm **Delete** rồi tải lại; file đã tải bằng bản cũ không có biên nhận checksum cục bộ cũng cần tải lại. Nếu checksum sai trước khi tạo máy ảo, xóa bản tải và thử lại. Biên nhận SHA-256 cục bộ phát hiện file thay đổi sau khi tải nhưng không tự chứng minh file đến từ Apple.
+
 ## Build và cài đặt
 
 Cần JDK 17, Android SDK 35 và NDK `29.0.14206865`. Ứng dụng yêu cầu thiết bị ARM 64-bit chạy Android 10 trở lên. Galaxy Z Flip5 là thiết bị kiểm thử chính.
+
+Máy ảo macOS còn cần các tập lệnh ARM mà CPU ảo công bố. Trilith kiểm tra các tập lệnh này trước khi khởi động hoặc tải bộ cài. Máy ảo mới chọn RAM mặc định theo điện thoại, và cảnh báo lúc khởi động tính cả bộ nhớ hiện còn trống.
 
 ```bash
 git clone https://github.com/Kryvanta/Trilith.git

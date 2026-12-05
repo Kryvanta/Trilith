@@ -2,8 +2,8 @@
 # Copyright (C) 2026 the Trilith contributors. SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # The engine's own sources are compiled unchanged from the engine/ submodule. What Android lacks of
-# Darwin comes from compat/ (shim headers plus a forced include); what is not ported yet
-# (the Metal GPU replay) is stubbed in android/.
+# Darwin comes from compat/ (shim headers plus a forced include). Android conditionally replays
+# the guest GPU with Vulkan; host file sharing and clipboard remain stubs.
 set(TRILITH_CPP_DIR ${CMAKE_CURRENT_LIST_DIR})
 set(ENGINE ${TRILITH_CPP_DIR}/../../../../engine)
 get_filename_component(ENGINE ${ENGINE} ABSOLUTE)
@@ -41,7 +41,7 @@ set(PORT_SRC
   ${COMPAT}/compression_shim.c   # libcompression on zlib
   ${PORT}/trilith_jit.c    # trilith-ios-jit.h on memfd, for trilith-vm.c
   ${PORT}/android_net.c          # user-mode NAT + DNS for virtio-net
-  ${PORT}/host_stubs.c           # sharing, sound: later milestones
+  ${PORT}/host_stubs.c           # sharing/clipboard stubs and Android audio
   ${PORT}/jit_region_android.c   # replaces host/jit_region.c on Android memfd
   ${PORT}/pvg_record.c           # replaces devices/pvg_metal.m: records the GPU work (TRILITH_PVG_RECORD), draws nothing yet
   ${PORT}/mtl_descriptor.c       # Apple's serialized pipelines, samplers, depth/stencil states
@@ -63,7 +63,7 @@ set_target_properties(trilith_engine PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(trilith_engine PUBLIC ${COMPAT} ${PORT} ${ENGINE}/core ${ENGINE}/host ${ENGINE}/devices ${ENGINE}/native)
 target_compile_definitions(trilith_engine PUBLIC _GNU_SOURCE)
 target_compile_options(trilith_engine PUBLIC
-  $<$<COMPILE_LANGUAGE:C>:-std=c11 -fblocks -O3 -march=armv8.2-a+fp16+dotprod+crypto+rcpc -g -Wall -Wextra -include ${COMPAT}/trilith_force.h>
+  $<$<COMPILE_LANGUAGE:C>:-std=c11 -fblocks -O3 -march=armv8-a -g -Wall -Wextra -include ${COMPAT}/trilith_force.h>
   $<$<COMPILE_LANGUAGE:ASM>:-I${ENGINE}/host>)
 # As the engine's Makefile: the MMU's refill runs with the guest's SIMD registers live.
 set_source_files_properties(${ENGINE}/core/mmu.c TARGET_DIRECTORY trilith_engine PROPERTIES COMPILE_OPTIONS -mgeneral-regs-only)

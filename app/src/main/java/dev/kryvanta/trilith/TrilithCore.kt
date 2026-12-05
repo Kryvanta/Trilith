@@ -10,6 +10,9 @@ object TrilithCore {
     /** Starts the timer, the JIT region and an HvMachine without a guest; returns what happened, a line each. */
     @JvmStatic external fun selfTest(): String
 
+    /** A compatibility error if host CPU instructions required by macOS are unavailable. */
+    @JvmStatic external fun guestCpuError(): String?
+
     /** Probes Vulkan 1.3 GPU capability ("OK:<deviceName · Vulkan X.Y>" or "NO:<reason>"). */
     @JvmStatic external fun gpuStatus(): String
 

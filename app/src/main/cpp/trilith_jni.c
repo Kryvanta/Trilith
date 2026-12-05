@@ -52,7 +52,7 @@ static void say(Report *r, int ok, const char *fmt, ...) {
     va_end(ap);
     if (!ok) r->failed = 1;
     __android_log_print(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, TAG, "%s", line);
-    int n = snprintf(r->buf + r->len, sizeof r->buf - r->len, "%s %s\n", ok ? "✓" : "✗", line);
+    int n = snprintf(r->buf + r->len, sizeof r->buf - r->len, "%s %s\n", ok ? "[OK]" : "[FAIL]", line);
     if (n > 0 && r->len + (size_t)n < sizeof r->buf) r->len += (size_t)n;
 }
 
@@ -72,6 +72,22 @@ static void test_cpu(Report *r) {
     int n = trilith_cpu_missing(missing, sizeof missing);
     if (n) say(r, 0, "CPU lacks %d of the %d features the engine promises macOS: %s", n, trilith_cpu_checked(), missing);
     else say(r, 1, "CPU has all %d instruction features the engine promises macOS", trilith_cpu_checked());
+}
+
+/* Guest instructions are copied directly into translated blocks. Check before
+   creating a machine, while all Android host code can run on baseline ARM64. */
+static jstring guest_cpu_error(JNIEnv *env) {
+    char missing[512];
+    if (!trilith_cpu_missing(missing, sizeof missing)) return NULL;
+    char error[640];
+    snprintf(error, sizeof error, "This CPU lacks instructions required by the macOS guest: %s", missing);
+    __android_log_print(ANDROID_LOG_WARN, TAG, "%s", error);
+    return (*env)->NewStringUTF(env, error);
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_guestCpuError(JNIEnv *env, jclass cls) {
+    (void)cls;
+    return guest_cpu_error(env);
 }
 
 static void test_jit(Report *r) {
@@ -249,6 +265,8 @@ static void release_ram_config(int fd) {
 JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env, jclass cls, jstring jdir, jint ram_mb,
                                                                       jint cpus, jint external_width, jint external_height) {
     (void)cls;
+    jstring cpu_error = guest_cpu_error(env);
+    if (cpu_error) return cpu_error;
     start_log_pump();
     const char *dir = (*env)->GetStringUTFChars(env, jdir, NULL);
     char rom[1024], disk[1024], aux[1024], ecid_path[1024], err[256] = "";
@@ -442,6 +460,8 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_install(JNIEnv *
                                                                          jstring jaux, jlong ecid, jstring jipsw,
                                                                          jstring jworkdir, jint ram_mb, jint cpus) {
     (void)cls;
+    jstring cpu_error = guest_cpu_error(env);
+    if (cpu_error) return cpu_error;
     start_log_pump();
     const char *rom = (*env)->GetStringUTFChars(env, jrom, NULL);
     const char *disk = (*env)->GetStringUTFChars(env, jdisk, NULL);

@@ -13,15 +13,21 @@
 - **Input** through the phone’s touch controls and keyboard, or a mouse and keyboard paired with Android.
 - **Networking** through virtual Ethernet using the Android connection. macOS Wi-Fi and Bluetooth radios are still unimplemented.
 
+Host file sharing and clipboard sync between Android and the virtual Mac are not available yet.
+
 ## External display
 
 Connect the external display before starting macOS. Trilith uses the active mode reported by Android, up to 3840×2160, and keeps the saved mode for phone-only sessions. Reboot the virtual Mac to adopt a display connected during a session.
 
 New virtual Macs default to two CPU cores to reduce sustained heat. Existing Macs keep their saved CPU setting; change it in Settings and reboot the virtual Mac to apply it.
 
+## Install recovery
+
+Before starting a restore, check the free-space estimate on the Install page and keep the phone charging. If an IPSW is marked unverified or damaged, use **Delete** and retry the download; older downloads without a local checksum receipt must be downloaded again. If the checksum fails before VM creation, delete the download and retry. A local SHA-256 receipt detects changes after download but does not independently prove that the file came from Apple.
+
 ## Build and install
 
-Use JDK 17, Android SDK 35 and NDK `29.0.14206865`. The app requires a 64-bit ARM device running Android 10 or later. The Z Flip5 is the primary test device.
+Use JDK 17, Android SDK 35 and NDK `29.0.14206865`. The app requires a 64-bit ARM device running Android 10 or later. The Z Flip5 is the primary test device. Running a macOS guest also requires the ARM instructions exposed by its virtual CPU. Trilith checks these before booting or downloading an installer. New virtual Macs use a RAM default based on the phone, and the launch warning accounts for available memory.
 
 ```bash
 git clone https://github.com/Kryvanta/Trilith.git

@@ -7,9 +7,57 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipFile
+
+internal fun hasZipDirectory(file: File): Boolean = runCatching {
+    ZipFile(file).use { it.size() > 0 }
+}.getOrDefault(false)
+
+internal fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { input ->
+        val buffer = ByteArray(256 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+internal fun imageMatchesReceipt(image: File, receipt: File, checkDigest: Boolean): Boolean = runCatching {
+    val lines = receipt.readLines()
+    if (lines.size != 2) return@runCatching false
+    val bytes = lines[0].toLongOrNull() ?: return@runCatching false
+    val digest = lines[1]
+    bytes > 0L && image.length() == bytes && Regex("[0-9a-f]{64}").matches(digest) &&
+        hasZipDirectory(image) && (!checkDigest || sha256(image) == digest)
+}.getOrDefault(false)
+
+internal fun usableIpswPartBytes(part: File, validatorFile: File): Long = runCatching {
+    val bytes = part.length()
+    val saved = validatorFile.readLines()
+    if (bytes <= 0L || saved.size != 2 || saved[1].isBlank()) return@runCatching 0L
+    val total = saved[0].toLongOrNull() ?: return@runCatching 0L
+    if (total <= 0L || bytes > total || (bytes == total && !hasZipDirectory(part))) 0L else bytes
+}.getOrDefault(0L)
+
+internal fun matchesIpswResume(
+    contentRange: String?, startByte: Long, totalBytes: Long, contentLength: Long,
+    validator: String, responseValidator: String?
+): Boolean {
+    val range = Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(contentRange ?: "") ?: return false
+    val start = range.groupValues[1].toLongOrNull() ?: return false
+    val end = range.groupValues[2].toLongOrNull() ?: return false
+    val total = range.groupValues[3].toLongOrNull() ?: return false
+    return startByte > 0L && start == startByte && total == totalBytes && end >= start && end < total &&
+        validator == responseValidator && (contentLength < 0L || contentLength == end - start + 1)
+}
 
 /** Downloads Apple macOS restore images (IPSW) with Range resume and installs onto a new virtual Mac via libtrilith. */
 class MacInstaller(private val context: Context) {
@@ -49,10 +97,12 @@ class MacInstaller(private val context: Context) {
 
     fun imageFile(r: Release): File = File(imageDir, "${r.id}.ipsw")
     fun partFile(r: Release): File = File(imageDir, "${r.id}.ipsw.part")
+    private fun validatorFile(r: Release): File = File(imageDir, "${r.id}.ipsw.part.validator")
+    private fun receiptFile(r: Release): File = File(imageDir, "${r.id}.ipsw.receipt")
 
     fun haveImage(r: Release): Boolean {
         val f = imageFile(r)
-        return f.exists() && f.length() > r.bytes / 2
+        return imageMatchesReceipt(f, receiptFile(r), checkDigest = false)
     }
 
     fun partSize(r: Release): Long {
@@ -60,10 +110,14 @@ class MacInstaller(private val context: Context) {
         return if (f.exists() && f.length() > 0L) f.length() else 0L
     }
 
+    fun resumablePartSize(r: Release): Long = usableIpswPartBytes(partFile(r), validatorFile(r))
+
     fun deleteDownload(r: Release) {
         if (isBusy) return
         runCatching { imageFile(r).delete() }
         runCatching { partFile(r).delete() }
+        runCatching { validatorFile(r).delete() }
+        runCatching { receiptFile(r).delete() }
     }
 
     fun freeBytes(): Long = runCatching {
@@ -72,7 +126,7 @@ class MacInstaller(private val context: Context) {
     }.getOrDefault(0L)
 
     fun spaceNeeded(r: Release): Long {
-        val dlLeft = if (haveImage(r)) 0L else (r.bytes - partSize(r)).coerceAtLeast(0L)
+        val dlLeft = if (haveImage(r)) 0L else (r.bytes - resumablePartSize(r)).coerceAtLeast(0L)
         return dlLeft + r.diskBytes
     }
 
@@ -117,7 +171,7 @@ class MacInstaller(private val context: Context) {
         targetName = macName.ifBlank { "Mac" }
         phase = Phase.DOWNLOADING
         statusMessage = "Connecting to Apple CDN…"
-        receivedBytes = if (haveImage(release)) release.bytes else partSize(release)
+        receivedBytes = if (haveImage(release)) release.bytes else resumablePartSize(release)
         expectedBytes = release.bytes
         speedBytesPerSec = 0L
         installStep = 0
@@ -126,12 +180,17 @@ class MacInstaller(private val context: Context) {
         Thread {
             var createdMacId: String? = null
             try {
+                TrilithCore.guestCpuError()?.let { error(it) }
                 imageDir.mkdirs()
                 val ipsw = imageFile(release)
                 if (!haveImage(release)) {
                     downloadWithResume(release, ipsw)
                 }
                 if (cancelFlag.get()) throw IllegalStateException("Cancelled.")
+                if (!haveImage(release)) throw IllegalStateException("The IPSW is incomplete or damaged. Delete the download and retry.")
+                if (!imageMatchesReceipt(ipsw, receiptFile(release), checkDigest = true)) {
+                    throw IllegalStateException("The IPSW checksum does not match its download. Delete it and retry.")
+                }
 
                 phase = Phase.PREPARING
                 statusMessage = "Preparing virtual Mac…"
@@ -176,6 +235,7 @@ class MacInstaller(private val context: Context) {
 
                 phase = Phase.INSTALLING
                 statusMessage = "Starting DFU restore…"
+                AppUpdates.recordVmMemory(context, "Mac install", restoreRam, cpus)
                 val err = TrilithCore.install(
                     dstRom.path,
                     disk.path,
@@ -238,66 +298,19 @@ class MacInstaller(private val context: Context) {
     }
 
     private fun downloadWithResume(r: Release, dest: File) {
-        val part = partFile(r)
-        val buf = ByteArray(256 * 1024)
-        var lastTickMs = System.currentTimeMillis()
-        var lastTickBytes = part.length()
-
-        for (attempt in 1..20) {
-            if (cancelFlag.get()) return
-            var have = if (part.exists()) part.length() else 0L
-            if (r.bytes > 0L && have == r.bytes) break
-
-            val conn = (URL(r.url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 20_000
-                readTimeout = 30_000
-                instanceFollowRedirects = true
-                if (have > 0L) setRequestProperty("Range", "bytes=$have-")
-            }
-            try {
-                val code = conn.responseCode
-                if (have > 0L && code == 200) {
-                    part.delete()
-                    have = 0L
-                } else if (code >= 400) {
-                    throw IllegalStateException("Apple CDN returned HTTP $code")
-                }
-                val contentLen = conn.contentLengthLong
-                if (contentLen > 0L) expectedBytes = have + contentLen
-
-                RandomAccessFile(part, "rw").use { raf ->
-                    raf.seek(have)
-                    conn.inputStream.use { input ->
-                        while (!cancelFlag.get()) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            raf.write(buf, 0, n)
-                            have += n
-                            receivedBytes = have
-                            val now = System.currentTimeMillis()
-                            val dt = now - lastTickMs
-                            if (dt >= 500L) {
-                                speedBytesPerSec = ((have - lastTickBytes) * 1000L) / dt
-                                lastTickMs = now
-                                lastTickBytes = have
-                                statusMessage = "Downloading ${r.name}…"
-                            }
-                        }
-                    }
-                }
-                if (cancelFlag.get()) return
-                if (have >= expectedBytes && expectedBytes > 0L) break
-            } catch (e: Exception) {
-                if (attempt >= 20) throw e
-                statusMessage = "Connection interrupted, resuming (attempt $attempt)…"
-                Thread.sleep(2000)
-            } finally {
-                conn.disconnect()
-            }
-        }
-        if (cancelFlag.get()) return
-        if (dest.exists()) dest.delete()
-        if (!part.renameTo(dest)) throw IllegalStateException("Could not save downloaded IPSW.")
+        downloadIpswWithResume(
+            url = r.url,
+            releaseName = r.name,
+            dest = dest,
+            part = partFile(r),
+            validatorFile = validatorFile(r),
+            receipt = receiptFile(r),
+            isCancelled = { cancelFlag.get() },
+            onExpectedBytes = { expectedBytes = it },
+            onReceivedBytes = { receivedBytes = it },
+            onSpeed = { speedBytesPerSec = it },
+            onStatus = { statusMessage = it },
+        )
     }
 
     /** Downloads the boot ROM from Apple's CDN (one ranged request, as tools/fetch_boot_rom.sh does) and checks its SHA-256. */
@@ -386,4 +399,133 @@ class MacInstaller(private val context: Context) {
             )
         )
     }
+}
+
+internal fun downloadIpswWithResume(
+    url: String,
+    releaseName: String,
+    dest: File,
+    part: File,
+    validatorFile: File,
+    receipt: File,
+    isCancelled: () -> Boolean = { false },
+    onExpectedBytes: (Long) -> Unit = {},
+    onReceivedBytes: (Long) -> Unit = {},
+    onSpeed: (Long) -> Unit = {},
+    onStatus: (String) -> Unit = {},
+    maxAttempts: Int = 20,
+    retryDelayMs: Long = 2000L,
+) {
+    val buf = ByteArray(256 * 1024)
+    var lastTickMs = System.currentTimeMillis()
+    var lastTickBytes = part.length()
+
+    for (attempt in 1..maxAttempts) {
+        if (isCancelled()) return
+        var have = if (part.exists()) part.length() else 0L
+        val saved = validatorFile.takeIf { it.exists() }?.readLines()?.takeIf { it.size == 2 }
+        val savedTotal = saved?.get(0)?.toLongOrNull()
+        val savedValidator = saved?.get(1)?.takeIf { it.isNotBlank() }
+        if (have > 0L && (savedTotal == null || savedValidator == null || have > savedTotal)) {
+            if (!part.delete()) throw IllegalStateException("Could not discard an unsafe partial IPSW.")
+            validatorFile.delete()
+            have = 0L
+            lastTickBytes = 0L
+        }
+        if (have > 0L && have == savedTotal) {
+            if (hasZipDirectory(part)) break
+            if (!part.delete()) throw IllegalStateException("Could not discard a damaged IPSW.")
+            validatorFile.delete()
+            have = 0L
+            lastTickBytes = 0L
+        }
+
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            if (have > 0L) {
+                setRequestProperty("Range", "bytes=$have-")
+                setRequestProperty("If-Range", savedValidator!!)
+            }
+        }
+        try {
+            val code = conn.responseCode
+            val contentLen = conn.contentLengthLong
+            val total = when (code) {
+                200 -> {
+                    if (have > 0L && !part.delete()) throw IllegalStateException("Could not restart the changed IPSW download.")
+                    have = 0L
+                    lastTickBytes = 0L
+                    validatorFile.delete()
+                    contentLen.takeIf { it > 0L } ?: throw IllegalStateException("Apple CDN did not provide the IPSW length.")
+                }
+                206 -> {
+                    if (have == 0L || savedValidator == null || savedTotal == null) {
+                        throw IllegalStateException("Apple CDN returned an unexpected partial IPSW.")
+                    }
+                    val responseValidator = if (savedValidator.startsWith('"')) {
+                        conn.getHeaderField("ETag")
+                    } else {
+                        conn.getHeaderField("Last-Modified")
+                    }
+                    if (!matchesIpswResume(conn.getHeaderField("Content-Range"), have, savedTotal,
+                            contentLen, savedValidator, responseValidator)) {
+                        if (!part.delete()) throw IllegalStateException("Could not discard a changed IPSW download.")
+                        validatorFile.delete()
+                        lastTickBytes = 0L
+                        throw IllegalStateException("Apple CDN returned a different IPSW range. Delete the download and retry.")
+                    }
+                    savedTotal
+                }
+                else -> throw IllegalStateException("Apple CDN returned HTTP $code")
+            }
+            onExpectedBytes(total)
+            if (have == 0L) {
+                val etag = conn.getHeaderField("ETag")?.takeIf { it.startsWith('"') && it.endsWith('"') }
+                val validator = etag ?: conn.getHeaderField("Last-Modified")
+                if (validator != null && !validator.contains('\n')) validatorFile.writeText("$total\n$validator")
+            }
+
+            RandomAccessFile(part, "rw").use { raf ->
+                raf.seek(have)
+                conn.inputStream.use { input ->
+                    while (!isCancelled()) {
+                        val n = input.read(buf)
+                        if (n <= 0) break
+                        raf.write(buf, 0, n)
+                        have += n
+                        onReceivedBytes(have)
+                        val now = System.currentTimeMillis()
+                        val dt = now - lastTickMs
+                        if (dt >= 500L) {
+                            onSpeed(((have - lastTickBytes) * 1000L) / dt)
+                            lastTickMs = now
+                            lastTickBytes = have
+                            onStatus("Downloading $releaseName…")
+                        }
+                    }
+                }
+            }
+            if (isCancelled()) return
+            if (have > total) throw IllegalStateException("The IPSW exceeds the server's declared length.")
+            if (have == total) {
+                if (!hasZipDirectory(part)) throw IllegalStateException("The downloaded IPSW is damaged. Delete it and retry.")
+                break
+            }
+        } catch (e: Exception) {
+            if (attempt >= maxAttempts) throw e
+            onStatus("Connection interrupted, resuming (attempt $attempt)…")
+            if (retryDelayMs > 0L) Thread.sleep(retryDelayMs)
+        } finally {
+            conn.disconnect()
+        }
+    }
+    if (isCancelled()) return
+    if (!hasZipDirectory(part)) throw IllegalStateException("The IPSW is incomplete or damaged. Delete the download and retry.")
+    val digest = sha256(part)
+    if (dest.exists() && !dest.delete()) throw IllegalStateException("Could not replace the invalid IPSW.")
+    if (!part.renameTo(dest)) throw IllegalStateException("Could not save downloaded IPSW.")
+    receipt.writeText("${dest.length()}\n$digest\n")
+    validatorFile.delete()
 }

@@ -164,6 +164,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installRamMb = minOf(3072, MacConfig.defaultRamMb(this))
         AppUpdates.installCrashHandler(this)
         AppUpdates.onChange = { if (::settingsContainer.isInitialized) buildSettingsContent() }
         ui.post { AppUpdates.offerCrashReport(this) }
@@ -811,7 +812,7 @@ class MainActivity : Activity() {
         })
         diagCard.addView(TextView(this).apply {
             text = if (hasShaderCompiler) {
-                "Shader compiler: On-device Metal → SPIR-V ($shaders cached)"
+                "Shader compiler: On-device Metal -> SPIR-V ($shaders cached)"
             } else {
                 "Vulkan shader cache: $shaders translated libraries"
             }
@@ -1016,6 +1017,7 @@ class MainActivity : Activity() {
             val selected = rel.id == selectedRelease.id
             val have = installer.haveImage(rel)
             val part = installer.partSize(rel)
+            val invalid = (installer.imageFile(rel).exists() && !have) || (part > 0L && installer.resumablePartSize(rel) == 0L)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1033,7 +1035,8 @@ class MainActivity : Activity() {
                 setTextColor(Desk.TEXT)
             })
             val dlNote = when {
-                have -> "Downloaded · ${installer.formatGb(rel.bytes)}"
+                have -> "Downloaded · ${installer.formatGb(installer.imageFile(rel).length())}"
+                invalid -> "Unverified or damaged download · Delete and retry"
                 part > 0L -> "Partial download · ${installer.formatGb(part)} of ${installer.formatGb(rel.bytes)}"
                 else -> "${installer.formatGb(rel.bytes)} download"
             }
@@ -1049,7 +1052,7 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2f) })
             row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
 
-            if (have || part > 0L) {
+            if (have || invalid || part > 0L) {
                 row.addView(TextView(this).apply {
                     text = "Delete"
                     textSize = 12f
@@ -1300,7 +1303,7 @@ class MainActivity : Activity() {
         startButtonLabel.text = when {
             state == 1 -> "Open Display"
             state == 4 -> "Resume macOS"
-            state == 3 -> "Starting…"
+            state == 3 -> "Starting..."
             else -> "Launch macOS"
         }
         startButtonBox.background = Desk.roundedRipple(this, Desk.R_CONTROL, if (btnEnabled) Desk.ACCENT else Desk.RAISED)
@@ -1391,7 +1394,7 @@ class MainActivity : Activity() {
     private fun runEngineSelfTest() {
         if (testing || (TrilithCore.state() != 0 && TrilithCore.state() != 2)) return
         testing = true
-        diagnostic = "Running engine self-test…"
+        diagnostic = "Running engine self-test..."
         refreshHubUi()
         Thread {
             val result = try {
@@ -1444,7 +1447,7 @@ class MainActivity : Activity() {
         }
 
         placeholder = TextView(this).apply {
-            text = "Booting macOS…"
+            text = "Booting macOS..."
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(Desk.DIM)
@@ -1955,7 +1958,7 @@ class MainActivity : Activity() {
         keyboardOpen = false
         stoppedContainer.visibility = View.GONE
         screen.visibility = if (presentation == null) View.VISIBLE else View.GONE
-        placeholder.text = "Starting Mac…"
+        placeholder.text = "Starting Mac..."
         placeholder.visibility = View.VISIBLE
         MacService.lastError = null
         macConfig.markUsedNow()
@@ -1992,7 +1995,7 @@ class MainActivity : Activity() {
         val card = SessionOverlay.buildStoppedCard(
             this,
             MacService.lastError ?: TrilithCore.exitReason(),
-            onRestart = { startMacBoot() },
+            onRestart = { onStartOrOpenSession() },
             onBackToMacs = { switchToScreen(Screen.HUB) }
         )
         stoppedContainer.addView(card, FrameLayout.LayoutParams(dp(320f), -2, Gravity.CENTER))

@@ -48,10 +48,7 @@ class MacConfig(private val context: Context, val dir: File) {
 
     fun ramMb(): Int {
         readInt("ram-mb")?.takeIf { it in 1024..16384 }?.let { return it }
-        val info = ActivityManager.MemoryInfo()
-        (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
-        val totalMb = (info.totalMem shr 20).toInt()
-        return if (totalMb <= 8500) 3072 else 4096
+        return defaultRamMb(context)
     }
 
     fun setRamMb(mb: Int) {
@@ -251,34 +248,53 @@ class MacConfig(private val context: Context, val dir: File) {
             prefs(context).edit().putBoolean("pause_in_background", enabled).apply()
         }
 
+        private fun hostRamBudgetMb(totalMb: Int): Int =
+            minOf((totalMb * 0.40).toInt(), (totalMb - 4608).coerceAtLeast(2048))
+
+        fun defaultRamMb(context: Context): Int {
+            val info = ActivityManager.MemoryInfo()
+            context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
+            val totalMb = (info.totalMem shr 20).toInt()
+            if (totalMb <= 0) return 3072
+            val cap = if (totalMb <= 8500) 3072 else 4096
+            return RAM_OPTIONS.lastOrNull { it <= minOf(cap, hostRamBudgetMb(totalMb)) } ?: RAM_OPTIONS.first()
+        }
+
         fun assessRam(context: Context, guestMb: Int): RamAssessment {
             val info = ActivityManager.MemoryInfo()
             (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
             val totalMb = (info.totalMem shr 20).toInt().coerceAtLeast(0)
             val availMb = (info.availMem shr 20).toInt().coerceAtLeast(0)
             val safeMaxMb = if (totalMb > 0) {
-                minOf((totalMb * 0.40).toInt(), (totalMb - 4608).coerceAtLeast(2048))
+                hostRamBudgetMb(totalMb)
             } else {
                 guestMb
             }
-            val recommendedMb = RAM_OPTIONS.lastOrNull { it <= safeMaxMb } ?: RAM_OPTIONS.first()
+            val reserveMb = maxOf(1024, (info.threshold shr 20).toInt())
+            val budgetMb = if (availMb > 0) minOf(safeMaxMb, availMb - reserveMb) else safeMaxMb
+            val recommended = RAM_OPTIONS.lastOrNull { it <= budgetMb }
+            val recommendedMb = recommended ?: guestMb
             val severity = when {
                 totalMb > 0 && (info.lowMemory || guestMb > (totalMb * 0.50).toInt() ||
                     (availMb > 0 && guestMb + 512 > availMb && guestMb > safeMaxMb)) -> RamSeverity.CRITICAL
-                totalMb > 0 && (guestMb > safeMaxMb || (availMb > 0 && guestMb + 1024 > availMb)) -> RamSeverity.WARN
+                totalMb > 0 && (guestMb > safeMaxMb || (availMb > 0 && guestMb + reserveMb > availMb)) -> RamSeverity.WARN
                 else -> RamSeverity.OK
             }
             val totalGb = String.format(Locale.US, "%.1f GB", totalMb / 1024.0)
             val availGb = String.format(Locale.US, "%.1f GB", availMb / 1024.0)
             val guestGb = guestMb / 1024
-            val recGb = recommendedMb / 1024
+            val recommendation = if (recommended == null) {
+                "Close background apps to free memory before starting macOS."
+            } else {
+                "Recommended max: ${recommended / 1024} GB."
+            }
             val (summary, detail) = when (severity) {
                 RamSeverity.CRITICAL ->
                     "Low RAM: $guestGb GB Mac on $totalGb phone ($availGb free)" to
-                        "High risk of heavy swapping, stalled boot, or Android killing Trilith. Recommended max: $recGb GB."
+                        "High risk of heavy swapping, stalled boot, or Android killing Trilith. $recommendation"
                 RamSeverity.WARN ->
                     "Tight RAM: $guestGb GB Mac on $totalGb phone ($availGb free)" to
-                        "May swap heavily during boot or graphics work. Recommended: $recGb GB, or close background apps."
+                        "May swap heavily during boot or graphics work. $recommendation"
                 RamSeverity.OK ->
                     "Device RAM: $totalGb total, $availGb available" to
                         "Memory headroom looks healthy for $guestGb GB."

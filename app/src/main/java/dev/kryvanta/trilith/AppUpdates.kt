@@ -166,6 +166,18 @@ object AppUpdates {
         }
     }
 
+    fun recordVmMemory(context: Context, operation: String, ramMb: Int, cpus: Int) {
+        if (Build.VERSION.SDK_INT < 30) return
+        val am = context.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo()
+        runCatching {
+            am.getMemoryInfo(info)
+            val summary = "$operation; guest RAM ${ramMb} MiB, vCPUs $cpus; " +
+                "host RAM ${info.totalMem shr 20} MiB total, ${info.availMem shr 20} MiB available"
+            am.setProcessStateSummary(summary.encodeToByteArray())
+        }
+    }
+
     /** The last run's crash, if any: a Kotlin crash file, else a native crash or ANR Android recorded. Shown once. */
     private fun takeLastReport(context: Context): String? {
         val file = File(context.filesDir, CRASH_FILE)
@@ -179,27 +191,30 @@ object AppUpdates {
         if (Build.VERSION.SDK_INT >= 30) {
             val am = context.getSystemService(ActivityManager::class.java)
             val exit = runCatching { am.getHistoricalProcessExitReasons(context.packageName, 0, 1).firstOrNull() }.getOrNull()
-            if (exit != null && exit.timestamp > lastSeen) {
+            if (lastSeen == 0L) {
+                // Record the first launch even on a fresh install with no exit history.
+                p.edit().putLong("exit_seen", exit?.timestamp ?: System.currentTimeMillis()).apply()
+            } else if (exit != null && exit.timestamp > lastSeen) {
                 p.edit().putLong("exit_seen", exit.timestamp).apply()
                 val kind = when (exit.reason) {
-                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native crash (engine)"
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "Native crash"
                     ApplicationExitInfo.REASON_ANR -> "Not responding (ANR)"
                     ApplicationExitInfo.REASON_CRASH -> if (report == null) "Crash" else null
                     ApplicationExitInfo.REASON_LOW_MEMORY -> "Closed by Android: low memory"
                     else -> null
                 }
-                // A first launch after install has no earlier exit worth reporting.
-                if (kind != null && lastSeen != 0L && report == null) {
+                if (kind != null && report == null) {
                     report = buildString {
                         appendLine("Exception: $kind")
                         appendLine("Time: ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.US).format(Date(exit.timestamp))}")
                         appendLine("Status: ${exit.status}")
                         appendLine("Description: ${exit.description.orEmpty()}")
-                        appendLine("PSS: ${exit.pss} kB · RSS: ${exit.rss} kB")
+                        appendLine("Last Android sample: PSS ${exit.pss} kB, RSS ${exit.rss} kB")
+                        exit.processStateSummary?.decodeToString()?.takeIf { it.startsWith("Mac ") }?.let {
+                            appendLine("Last VM operation: $it")
+                        }
                     }
                 }
-            } else if (exit != null && lastSeen == 0L) {
-                p.edit().putLong("exit_seen", exit.timestamp).apply()
             }
         }
         return report?.takeIf { it.isNotBlank() }?.let { if (it.length > 6000) it.take(6000) + "\n…" else it }

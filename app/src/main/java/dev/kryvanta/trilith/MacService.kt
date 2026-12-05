@@ -31,10 +31,13 @@ class MacService : Service() {
             autoPausedInBackground = false
             Thread {
                 MacConfig.syncBundledShaders(this@MacService)
+                val ramMb = intent.getIntExtra(EXTRA_RAM, MacConfig.defaultRamMb(this))
+                val cpus = intent.getIntExtra(EXTRA_CPUS, 4)
+                AppUpdates.recordVmMemory(this, "Mac boot", ramMb, cpus)
                 lastError = TrilithCore.boot(
                     dir,
-                    intent.getIntExtra(EXTRA_RAM, 4096),
-                    intent.getIntExtra(EXTRA_CPUS, 4),
+                    ramMb,
+                    cpus,
                     intent.getIntExtra(EXTRA_DISPLAY_WIDTH, 0),
                     intent.getIntExtra(EXTRA_DISPLAY_HEIGHT, 0)
                 )
@@ -92,7 +95,7 @@ class MacService : Service() {
             return Notification.Builder(context, CHANNEL)
                 .setContentTitle(if (paused) "Mac paused in background" else "A Mac is running")
                 .setContentText(
-                    if (paused) "CPUs paused to save battery and RAM. Tap to resume."
+                    if (paused) "CPUs paused to save battery. Tap to resume."
                     else "Tap to open display"
                 )
                 .setSmallIcon(
