@@ -508,7 +508,8 @@ class MainActivity : Activity() {
         hubRoot.addView(bottomDock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         refreshHubUi()
-        selectHubTab(HubTab.MACS)
+        val hasAnyDisk = macConfig.hasDisk || MacConfig.listMacs(this).any { it.hasDisk }
+        selectHubTab(if (hasAnyDisk) HubTab.MACS else HubTab.INSTALL)
     }
 
     private fun buildSettingsContent() {
@@ -924,7 +925,7 @@ class MainActivity : Activity() {
     private fun buildInstallContent() {
         installContainer.removeAllViews()
         installContainer.addView(TextView(this).apply {
-            text = if (installer.isBusy) "Installing" else "Get OS"
+            text = if (installer.isBusy) getString(R.string.title_installing) else getString(R.string.tab_get_os)
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
@@ -1253,7 +1254,7 @@ class MainActivity : Activity() {
         val (vkOk, _) = gpuProbe
         when {
             !hasDisk -> {
-                heroStatusBadge.text = "NO DISK"
+                heroStatusBadge.text = getString(R.string.status_no_installer)
                 heroStatusBadge.setTextColor(Desk.WARN)
                 heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
             }
@@ -1315,13 +1316,20 @@ class MainActivity : Activity() {
         startButtonLabel.setTextColor(fg)
         startButtonIcon.setImageDrawable(DeskIcons.icon(this, DeskIcons.Kind.PLAY, 16f, fg))
 
-        val errorNotice = MacService.lastError ?: if (!hasDisk) "No disk.img at ${macConfig.dir.path}" else null
+        val errorNotice = MacService.lastError
         when {
             errorNotice != null -> {
                 hubNotice.text = errorNotice
                 hubNotice.setTextColor(Desk.BAD)
                 hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, Desk.BAD_BG, Desk.HAIRLINE)
                 hubNotice.setOnClickListener(null)
+                hubNotice.visibility = View.VISIBLE
+            }
+            !hasDisk -> {
+                hubNotice.text = getString(R.string.notice_no_installer)
+                hubNotice.setTextColor(Desk.WARN)
+                hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, Desk.WARN_BG, Desk.HAIRLINE)
+                hubNotice.setOnClickListener { selectHubTab(HubTab.INSTALL) }
                 hubNotice.visibility = View.VISIBLE
             }
             !isActive && ramCheck.severity != MacConfig.RamSeverity.OK -> {

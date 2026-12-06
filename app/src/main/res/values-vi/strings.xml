@@ -1,6 +1,6 @@
 <resources>
     <string name="tab_machines">Máy ảo</string>
-    <string name="tab_get_os">Tải OS</string>
+    <string name="tab_get_os">Tải MacOS</string>
     <string name="tab_config">Cấu hình</string>
 
     <string name="config_virtual_mac">Máy Mac ảo</string>
@@ -25,6 +25,9 @@
     <string name="action_resume_mac">Tiếp tục macOS</string>
     <string name="action_starting">Đang mở…</string>
     <string name="action_install_macos">Cài đặt macOS</string>
+    <string name="title_installing">Đang cài đặt</string>
+    <string name="status_no_installer">CHƯA CÀI ĐẶT</string>
+    <string name="notice_no_installer">Chưa có bộ cài macOS. Chạm để mở tab macOS tải và cài đặt.</string>
     <string name="install_delete_after">Xóa bộ cài sau khi cài xong</string>
     <string name="session_telemetry">Trống %1$s · %2$d°C</string>
 </resources>

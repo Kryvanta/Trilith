@@ -1,6 +1,6 @@
 <resources>
     <string name="tab_machines">Machines</string>
-    <string name="tab_get_os">Get OS</string>
+    <string name="tab_get_os">Get MacOS</string>
     <string name="tab_config">Config</string>
 
     <string name="config_virtual_mac">Virtual Mac</string>
@@ -25,6 +25,9 @@
     <string name="action_resume_mac">Resume macOS</string>
     <string name="action_starting">Starting…</string>
     <string name="action_install_macos">Install macOS</string>
+    <string name="title_installing">Installing</string>
+    <string name="status_no_installer">NOT INSTALLED</string>
+    <string name="notice_no_installer">No macOS installer yet. Tap to open the macOS tab to download and install.</string>
     <string name="install_delete_after">Delete download after install</string>
     <string name="session_telemetry">%1$s free · %2$d°C</string>
 </resources>
