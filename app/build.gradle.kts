@@ -15,7 +15,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("versionName") as String?) ?: "0.1.2"
+        versionName = (project.findProperty("versionName") as String?) ?: "0.1.3"
         // The engine's JIT translates arm64 guest code to arm64 host code: nothing else can run it.
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
