@@ -6,6 +6,17 @@
 
 > **Thử nghiệm.** Trilith khởi động được vào desktop trên Galaxy Z Flip5. Đăng nhập còn chậm, hình nền và nội dung cửa sổ có lúc hiển thị sai.
 
+| macOS Sequoia trên Android | Cấu hình máy ảo |
+| --- | --- |
+| ![macOS Sequoia chạy trên Android bằng Trilith](docs/screenshots/macos-desktop.jpg) | ![Màn hình cấu hình RAM, CPU và độ phân giải của Trilith](docs/screenshots/config.jpg) |
+
+## Trước khi cài đặt
+
+- **Phần cứng**: điện thoại ARM 64-bit chạy Android 10+ hỗ trợ các tập lệnh CPU ảo cần thiết (Trilith tự kiểm tra khi mở app). Khuyến nghị RAM từ 8 GB trở lên.
+- **Dung lượng**: trống từ 40 GB trở lên (bộ cài IPSW của Apple nặng 13-19 GB kèm đĩa ảo macOS).
+- **Nguồn điện**: cắm sạc trong lúc tải, khôi phục và khởi động lần đầu.
+- **Giới hạn hiện tại**: đồ họa đang ở mức thử nghiệm; chưa hỗ trợ chia sẻ tệp hay đồng bộ clipboard giữa Android và macOS.
+
 ## Tính năng
 
 - **Máy ảo Mac** với bộ dịch JIT ARM64, MMU phần mềm và thiết bị Mac ảo.

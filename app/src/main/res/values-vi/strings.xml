@@ -1,0 +1,30 @@
+<resources>
+    <string name="tab_machines">Máy ảo</string>
+    <string name="tab_get_os">Tải OS</string>
+    <string name="tab_config">Cấu hình</string>
+
+    <string name="config_virtual_mac">Máy Mac ảo</string>
+    <string name="config_memory">Bộ nhớ RAM</string>
+    <string name="config_memory_note">%1$s. Áp dụng ở lần khởi động tiếp theo.</string>
+    <string name="config_cpus">Số lõi CPU</string>
+    <string name="config_cpus_note">Số lõi ARM64 cấp cho macOS. Khuyến nghị 2 lõi để giảm nóng máy.</string>
+    <string name="config_display">Màn hình</string>
+    <string name="config_resolution">Độ phân giải</string>
+    <string name="config_resolution_note">Khuyến nghị 1280x800 để chạy mượt hơn rõ rệt trên điện thoại.</string>
+    <string name="config_refresh_rate">Tần số quét</string>
+    <string name="config_refresh_note">Khuyến nghị 30 Hz trên điện thoại (áp dụng ở lần khởi động tiếp theo).</string>
+    <string name="config_sound_card">Card âm thanh ảo macOS</string>
+    <string name="config_bg_pause">Tạm dừng Mac khi chạy nền</string>
+    <string name="config_bg_pause_note">Tạm dừng CPU ảo sau 3 giây khi rời Trilith để tiết kiệm pin và RAM.</string>
+    <string name="config_engine_shaders">Engine &amp; Shader</string>
+
+    <string name="state_on">Bật</string>
+    <string name="state_off">Tắt</string>
+    <string name="action_launch_mac">Khởi động macOS</string>
+    <string name="action_open_display">Mở màn hình</string>
+    <string name="action_resume_mac">Tiếp tục macOS</string>
+    <string name="action_starting">Đang mở…</string>
+    <string name="action_install_macos">Cài đặt macOS</string>
+    <string name="install_delete_after">Xóa bộ cài sau khi cài xong</string>
+    <string name="session_telemetry">Trống %1$s · %2$d°C</string>
+</resources>

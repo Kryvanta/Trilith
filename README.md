@@ -6,6 +6,17 @@
 
 > **Experimental.** Trilith boots to the desktop on a Galaxy Z Flip5. Login can be slow, and wallpaper and window contents can render incorrectly.
 
+| macOS Sequoia on Android | Virtual Mac config |
+| --- | --- |
+| ![macOS Sequoia running on Android via Trilith](docs/screenshots/macos-desktop.jpg) | ![Trilith VM memory, CPU, and display config](docs/screenshots/config.jpg) |
+
+## Before you install
+
+- **Hardware**: 64-bit ARM phone on Android 10+ with required virtual CPU instructions (Trilith checks this on launch). 8 GB+ RAM recommended.
+- **Storage**: 40+ GB free space (Apple IPSW downloads are 13-19 GB plus a sparse virtual Mac disk).
+- **Power**: keep the phone charging during restore and long boots.
+- **Known limits**: graphics output is experimental, and file sharing / clipboard sync between Android and macOS are not available yet.
+
 ## Features
 
 - **Virtual Mac** with an ARM64 JIT, software MMU and virtual Mac devices.

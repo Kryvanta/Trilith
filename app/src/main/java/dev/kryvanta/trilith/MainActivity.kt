@@ -2,13 +2,16 @@
 package dev.kryvanta.trilith
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -104,6 +107,7 @@ class MainActivity : Activity() {
     private lateinit var sessionHud: LinearLayout
     private lateinit var hudStatus: LinearLayout
     private lateinit var hudTitle: TextView
+    private lateinit var hudTelemetry: TextView
     private lateinit var hudZoomIcon: ImageView
     private lateinit var revealHandle: View
     private lateinit var trackpadPanel: LinearLayout
@@ -493,9 +497,9 @@ class MainActivity : Activity() {
             return TabHolder(ind, ic, tv)
         }
 
-        val mTab = makeDockTab(DeskIcons.Kind.MAC, "Machines") { selectHubTab(HubTab.MACS) }
-        val iTab = makeDockTab(DeskIcons.Kind.DOWNLOAD, "Get OS") { selectHubTab(HubTab.INSTALL) }
-        val sTab = makeDockTab(DeskIcons.Kind.SETTINGS, "Config") { selectHubTab(HubTab.SETTINGS) }
+        val mTab = makeDockTab(DeskIcons.Kind.MAC, getString(R.string.tab_machines)) { selectHubTab(HubTab.MACS) }
+        val iTab = makeDockTab(DeskIcons.Kind.DOWNLOAD, getString(R.string.tab_get_os)) { selectHubTab(HubTab.INSTALL) }
+        val sTab = makeDockTab(DeskIcons.Kind.SETTINGS, getString(R.string.tab_config)) { selectHubTab(HubTab.SETTINGS) }
         tabMacsInd = mTab.ind; tabMacsIcon = mTab.ic; tabMacsLabel = mTab.tv
         tabInstallInd = iTab.ind; tabInstallIcon = iTab.ic; tabInstallLabel = iTab.tv
         tabSettingsInd = sTab.ind; tabSettingsIcon = sTab.ic; tabSettingsLabel = sTab.tv
@@ -510,7 +514,7 @@ class MainActivity : Activity() {
     private fun buildSettingsContent() {
         settingsContainer.removeAllViews()
         settingsContainer.addView(TextView(this).apply {
-            text = "Config"
+            text = getString(R.string.tab_config)
             textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
@@ -587,7 +591,7 @@ class MainActivity : Activity() {
             settingsContainer.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
         }
 
-        addHeading("Virtual Mac")
+        addHeading(getString(R.string.config_virtual_mac))
         run {
             val ramCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -595,7 +599,7 @@ class MainActivity : Activity() {
                 setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
             }
             ramCard.addView(TextView(this).apply {
-                text = "Memory"
+                text = getString(R.string.config_memory)
                 textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(Desk.TEXT)
@@ -622,7 +626,7 @@ class MainActivity : Activity() {
                     tv.setTextColor(if (on) Desk.TEXT else Desk.DIM)
                 }
                 val check = macConfig.assessRam(cur)
-                ramDeviceText.text = "${check.summary}. Changes apply on next boot."
+                ramDeviceText.text = getString(R.string.config_memory_note, check.summary)
                 if (check.severity == MacConfig.RamSeverity.OK) {
                     ramWarnText.visibility = View.GONE
                 } else {
@@ -654,22 +658,22 @@ class MainActivity : Activity() {
             settingsContainer.addView(ramCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
         }
         addSegmentedCard(
-            "CPUs",
-            "Number of virtual ARM64 cores given to macOS.",
+            getString(R.string.config_cpus),
+            getString(R.string.config_cpus_note),
             MacConfig.CPU_OPTIONS.map { it to "$it" },
             { macConfig.cpus() },
             { macConfig.setCpus(it) }
         )
 
         // Display presets
-        addHeading("Display")
+        addHeading(getString(R.string.config_display))
         val dispCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
             setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
         }
         dispCard.addView(TextView(this).apply {
-            text = "Screen resolution"
+            text = getString(R.string.config_resolution)
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
@@ -709,15 +713,15 @@ class MainActivity : Activity() {
         syncDisplayPills()
         dispCard.addView(dispGrid)
         dispCard.addView(TextView(this).apply {
-            text = "1280×800 renders fewer pixels for noticeably smoother responsiveness on mobile."
+            text = getString(R.string.config_resolution_note)
             textSize = 12f
             setTextColor(Desk.DIM)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
         settingsContainer.addView(dispCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
 
         addSegmentedCard(
-            "Refresh rate",
-            "Target vblank cadence reported to macOS WindowServer (applies on next boot).",
+            getString(R.string.config_refresh_rate),
+            getString(R.string.config_refresh_note),
             MacConfig.HZ_OPTIONS.map { it to "$it Hz" },
             { macConfig.refreshHz() },
             { macConfig.setRefreshHz(it) }
@@ -731,7 +735,7 @@ class MainActivity : Activity() {
             setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
         }
         val audioLabel = TextView(this).apply {
-            text = "macOS virtual sound card"
+            text = getString(R.string.config_sound_card)
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
@@ -743,7 +747,7 @@ class MainActivity : Activity() {
         }
         fun syncAudioPill() {
             val on = macConfig.soundEnabled()
-            audioPill.text = if (on) "On" else "Off"
+            audioPill.text = getString(if (on) R.string.state_on else R.string.state_off)
             audioPill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
             audioPill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
         }
@@ -765,13 +769,13 @@ class MainActivity : Activity() {
         }
         val bgPauseCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         bgPauseCol.addView(TextView(this).apply {
-            text = "Pause Mac in background"
+            text = getString(R.string.config_bg_pause)
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Desk.TEXT)
         })
         bgPauseCol.addView(TextView(this).apply {
-            text = "Pauses virtual CPUs 3 s after leaving Trilith to save battery and RAM, and resumes on return."
+            text = getString(R.string.config_bg_pause_note)
             textSize = 12f
             setTextColor(Desk.DIM)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
@@ -782,7 +786,7 @@ class MainActivity : Activity() {
         }
         fun syncBgPausePill() {
             val on = MacConfig.backgroundPauseEnabled(this)
-            bgPausePill.text = if (on) "On" else "Off"
+            bgPausePill.text = getString(if (on) R.string.state_on else R.string.state_off)
             bgPausePill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
             bgPausePill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
         }
@@ -796,7 +800,7 @@ class MainActivity : Activity() {
         settingsContainer.addView(bgPauseCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
 
         // Diagnostics & shaders card
-        addHeading("Engine & Shaders")
+        addHeading(getString(R.string.config_engine_shaders))
         val diagCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
@@ -1155,12 +1159,12 @@ class MainActivity : Activity() {
             }
         }
         delRow.addView(TextView(this).apply {
-            text = "Delete download after install"
+            text = getString(R.string.install_delete_after)
             textSize = 14f
             setTextColor(Desk.TEXT)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         delRow.addView(TextView(this).apply {
-            text = if (installDeleteAfter) "On" else "Off"
+            text = getString(if (installDeleteAfter) R.string.state_on else R.string.state_off)
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(if (installDeleteAfter) Desk.GOOD else Desk.DIM)
@@ -1176,7 +1180,7 @@ class MainActivity : Activity() {
         val busyVm = TrilithCore.state() != 0 && TrilithCore.state() != 2
 
         val installBtn = TextView(this).apply {
-            text = "Install macOS"
+            text = getString(R.string.action_install_macos)
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
@@ -1301,10 +1305,10 @@ class MainActivity : Activity() {
         val btnEnabled = isActive || canBoot
         startButtonBox.isEnabled = btnEnabled
         startButtonLabel.text = when {
-            state == 1 -> "Open Display"
-            state == 4 -> "Resume macOS"
-            state == 3 -> "Starting..."
-            else -> "Launch macOS"
+            state == 1 -> getString(R.string.action_open_display)
+            state == 4 -> getString(R.string.action_resume_mac)
+            state == 3 -> getString(R.string.action_starting)
+            else -> getString(R.string.action_launch_mac)
         }
         startButtonBox.background = Desk.roundedRipple(this, Desk.R_CONTROL, if (btnEnabled) Desk.ACCENT else Desk.RAISED)
         val fg = if (btnEnabled) Desk.ON_ACCENT else Desk.DIM
@@ -1661,6 +1665,14 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         hudStatus.addView(hudTitle, LinearLayout.LayoutParams(0, -2, 1f))
+        hudTelemetry = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Desk.DIM)
+            background = Desk.capsuleBg(this@MainActivity, Desk.RAISED, 0, 0)
+            setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
+        }
+        hudStatus.addView(hudTelemetry, LinearLayout.LayoutParams(-2, -2))
         bar.addView(hudStatus, LinearLayout.LayoutParams(-1, dp(26f)))
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1722,6 +1734,7 @@ class MainActivity : Activity() {
     private fun switchToScreen(next: Screen) {
         currentScreen = next
         if (next == Screen.HUB) {
+            ui.removeCallbacks(telemetryPoll)
             toggleKeyboard(false)
             hubRoot.visibility = View.VISIBLE
             sessionRoot.visibility = View.GONE
@@ -1731,6 +1744,9 @@ class MainActivity : Activity() {
             hudTitle.text = macConfig.displayName
             hubRoot.visibility = View.GONE
             sessionRoot.visibility = View.VISIBLE
+            updateSessionTelemetry()
+            ui.removeCallbacks(telemetryPoll)
+            ui.postDelayed(telemetryPoll, 5_000L)
             updateSessionLayout()
         }
     }
@@ -2272,15 +2288,59 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(e)
     }
 
+    private val telemetryPoll = object : Runnable {
+        override fun run() {
+            if (visible && currentScreen == Screen.SESSION) {
+                updateSessionTelemetry()
+                ui.postDelayed(this, 5_000L)
+            }
+        }
+    }
+
+    private fun updateSessionTelemetry() {
+        if (!::hudTelemetry.isInitialized) return
+        val memInfo = ActivityManager.MemoryInfo()
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        am?.getMemoryInfo(memInfo)
+        val availMb = memInfo.availMem / (1024L * 1024L)
+        val freeText = if (availMb >= 1024L) {
+            String.format(java.util.Locale.US, "%.1f GB", availMb / 1024.0)
+        } else {
+            "${availMb} MB"
+        }
+        val batIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val tenthsC = batIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        val tempC = tenthsC / 10
+        hudTelemetry.text = getString(R.string.session_telemetry, freeText, tempC)
+        hudTelemetry.setTextColor(
+            when {
+                tempC >= 46 || availMb < 800L -> Desk.BAD
+                tempC >= 42 || availMb < 1200L -> Desk.WARN
+                else -> Desk.DIM
+            }
+        )
+    }
+
     override fun onResume() {
         super.onResume()
         AppUpdates.checkIfDue(this)
+        if (currentScreen == Screen.SESSION) {
+            updateSessionTelemetry()
+            ui.removeCallbacks(telemetryPoll)
+            ui.postDelayed(telemetryPoll, 5_000L)
+        }
+    }
+
+    override fun onPause() {
+        ui.removeCallbacks(telemetryPoll)
+        super.onPause()
     }
 
     override fun onDestroy() {
         AppUpdates.onChange = null
         cleanupModifierBar?.invoke()
         ui.removeCallbacks(refresh)
+        ui.removeCallbacks(telemetryPoll)
         frameHandler.removeCallbacks(framePoll)
         frameThread.quitSafely()
         super.onDestroy()

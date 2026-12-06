@@ -1,0 +1,30 @@
+<resources>
+    <string name="tab_machines">Machines</string>
+    <string name="tab_get_os">Get OS</string>
+    <string name="tab_config">Config</string>
+
+    <string name="config_virtual_mac">Virtual Mac</string>
+    <string name="config_memory">Memory</string>
+    <string name="config_memory_note">%1$s. Changes apply on next boot.</string>
+    <string name="config_cpus">CPUs</string>
+    <string name="config_cpus_note">Number of virtual ARM64 cores given to macOS. 2 cores recommended for lower heat.</string>
+    <string name="config_display">Display</string>
+    <string name="config_resolution">Screen resolution</string>
+    <string name="config_resolution_note">1280x800 recommended for noticeably smoother responsiveness on mobile.</string>
+    <string name="config_refresh_rate">Refresh rate</string>
+    <string name="config_refresh_note">30 Hz recommended on mobile (applies on next boot).</string>
+    <string name="config_sound_card">macOS virtual sound card</string>
+    <string name="config_bg_pause">Pause Mac in background</string>
+    <string name="config_bg_pause_note">Pauses virtual CPUs 3 s after leaving Trilith to save battery and RAM, and resumes on return.</string>
+    <string name="config_engine_shaders">Engine &amp; Shaders</string>
+
+    <string name="state_on">On</string>
+    <string name="state_off">Off</string>
+    <string name="action_launch_mac">Launch macOS</string>
+    <string name="action_open_display">Open Display</string>
+    <string name="action_resume_mac">Resume macOS</string>
+    <string name="action_starting">Starting…</string>
+    <string name="action_install_macos">Install macOS</string>
+    <string name="install_delete_after">Delete download after install</string>
+    <string name="session_telemetry">%1$s free · %2$d°C</string>
+</resources>
