@@ -248,6 +248,13 @@ class MacConfig(private val context: Context, val dir: File) {
             prefs(context).edit().putBoolean("pause_in_background", enabled).apply()
         }
 
+        fun telemetryHudEnabled(context: Context): Boolean =
+            prefs(context).getBoolean("show_telemetry_hud", true)
+
+        fun setTelemetryHudEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean("show_telemetry_hud", enabled).apply()
+        }
+
         private fun hostRamBudgetMb(totalMb: Int): Int =
             minOf((totalMb * 0.40).toInt(), (totalMb - 4608).coerceAtLeast(2048))
 

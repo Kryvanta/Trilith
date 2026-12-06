@@ -16,6 +16,8 @@
     <string name="config_sound_card">Card âm thanh ảo macOS</string>
     <string name="config_bg_pause">Tạm dừng Mac khi chạy nền</string>
     <string name="config_bg_pause_note">Tạm dừng CPU ảo sau 3 giây khi rời Trilith để tiết kiệm pin và RAM.</string>
+    <string name="config_telemetry_hud">Thông số RAM và nhiệt độ</string>
+    <string name="config_telemetry_hud_note">Hiển thị RAM trống và nhiệt độ pin trên thanh trên cùng khi chạy macOS.</string>
     <string name="config_engine_shaders">Engine &amp; Shader</string>
 
     <string name="state_on">Bật</string>
@@ -29,5 +31,6 @@
     <string name="status_no_installer">CHƯA CÀI ĐẶT</string>
     <string name="notice_no_installer">Chưa có bộ cài macOS. Chạm để mở tab macOS tải và cài đặt.</string>
     <string name="install_delete_after">Xóa bộ cài sau khi cài xong</string>
+    <string name="session_booting">Đang khởi động macOS · %1$s</string>
     <string name="session_telemetry">Trống %1$s · %2$d°C</string>
 </resources>

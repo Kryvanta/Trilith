@@ -562,8 +562,8 @@ class MainActivity : Activity() {
                 val cur = selected()
                 for ((value, tv) in pills) {
                     val on = value == cur
-                    tv.background = if (on) Desk.cardBg(this, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE) else null
-                    tv.setTextColor(if (on) Desk.TEXT else Desk.DIM)
+                    tv.background = if (on) Desk.cardBg(this, Desk.R_CONTROL, Desk.ACCENT, 0) else null
+                    tv.setTextColor(if (on) Desk.ON_ACCENT else Desk.DIM)
                 }
             }
             options.forEach { (value, label) ->
@@ -623,8 +623,8 @@ class MainActivity : Activity() {
                 val cur = macConfig.ramMb()
                 for ((value, tv) in pills) {
                     val on = value == cur
-                    tv.background = if (on) Desk.cardBg(this, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE) else null
-                    tv.setTextColor(if (on) Desk.TEXT else Desk.DIM)
+                    tv.background = if (on) Desk.cardBg(this, Desk.R_CONTROL, Desk.ACCENT, 0) else null
+                    tv.setTextColor(if (on) Desk.ON_ACCENT else Desk.DIM)
                 }
                 val check = macConfig.assessRam(cur)
                 ramDeviceText.text = getString(R.string.config_memory_note, check.summary)
@@ -691,23 +691,29 @@ class MainActivity : Activity() {
         }
         for (chunk in MacConfig.DISPLAY_OPTIONS.chunked(3)) {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            chunk.forEachIndexed { idx, res ->
-                val chip = TextView(this).apply {
-                    text = res.label
-                    textSize = 12f
-                    typeface = Typeface.DEFAULT_BOLD
-                    gravity = Gravity.CENTER
-                    setPadding(dp(6f), dp(9f), dp(6f), dp(9f))
-                    setOnClickListener {
-                        macConfig.setDisplaySize(res.w, res.h)
-                        syncDisplayPills()
-                        refreshHubUi()
-                    }
+            for (idx in 0 until 3) {
+                val res = chunk.getOrNull(idx)
+                val lp = LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (idx < 2) marginEnd = dp(6f)
                 }
-                dispViews.add(res to chip)
-                row.addView(chip, LinearLayout.LayoutParams(0, -2, 1f).apply {
-                    if (idx < chunk.lastIndex) marginEnd = dp(6f)
-                })
+                if (res != null) {
+                    val chip = TextView(this).apply {
+                        text = res.label
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        gravity = Gravity.CENTER
+                        setPadding(dp(6f), dp(9f), dp(6f), dp(9f))
+                        setOnClickListener {
+                            macConfig.setDisplaySize(res.w, res.h)
+                            syncDisplayPills()
+                            refreshHubUi()
+                        }
+                    }
+                    dispViews.add(res to chip)
+                    row.addView(chip, lp)
+                } else {
+                    row.addView(View(this), lp)
+                }
             }
             dispGrid.addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
         }
@@ -799,6 +805,46 @@ class MainActivity : Activity() {
         bgPauseCard.addView(bgPauseCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10f) })
         bgPauseCard.addView(bgPausePill)
         settingsContainer.addView(bgPauseCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+
+        // Session telemetry HUD toggle card
+        val telemetryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+        }
+        val telemetryCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        telemetryCol.addView(TextView(this).apply {
+            text = getString(R.string.config_telemetry_hud)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Desk.TEXT)
+        })
+        telemetryCol.addView(TextView(this).apply {
+            text = getString(R.string.config_telemetry_hud_note)
+            textSize = 12f
+            setTextColor(Desk.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
+        val telemetryPill = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+        }
+        fun syncTelemetryPill() {
+            val on = MacConfig.telemetryHudEnabled(this)
+            telemetryPill.text = getString(if (on) R.string.state_on else R.string.state_off)
+            telemetryPill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
+            telemetryPill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
+        }
+        syncTelemetryPill()
+        telemetryCard.setOnClickListener {
+            MacConfig.setTelemetryHudEnabled(this, !MacConfig.telemetryHudEnabled(this))
+            syncTelemetryPill()
+            updateSessionTelemetry()
+        }
+        telemetryCard.addView(telemetryCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10f) })
+        telemetryCard.addView(telemetryPill)
+        settingsContainer.addView(telemetryCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
 
         // Diagnostics & shaders card
         addHeading(getString(R.string.config_engine_shaders))
@@ -1754,7 +1800,7 @@ class MainActivity : Activity() {
             sessionRoot.visibility = View.VISIBLE
             updateSessionTelemetry()
             ui.removeCallbacks(telemetryPoll)
-            ui.postDelayed(telemetryPoll, 5_000L)
+            ui.postDelayed(telemetryPoll, if (hasFrame) 5_000L else 1_000L)
             updateSessionLayout()
         }
     }
@@ -2300,13 +2346,27 @@ class MainActivity : Activity() {
         override fun run() {
             if (visible && currentScreen == Screen.SESSION) {
                 updateSessionTelemetry()
-                ui.postDelayed(this, 5_000L)
+                ui.postDelayed(this, if (hasFrame) 5_000L else 1_000L)
             }
         }
     }
 
     private fun updateSessionTelemetry() {
         if (!::hudTelemetry.isInitialized) return
+        if (::hudTitle.isInitialized) {
+            hudTitle.text = if (!hasFrame && sessionStartedMs > 0L) {
+                val secs = ((System.currentTimeMillis() - sessionStartedMs) / 1000L).coerceAtLeast(0L)
+                val elapsed = String.format(java.util.Locale.US, "%d:%02d", secs / 60L, secs % 60L)
+                getString(R.string.session_booting, elapsed)
+            } else {
+                macConfig.displayName
+            }
+        }
+        if (!MacConfig.telemetryHudEnabled(this)) {
+            hudTelemetry.visibility = View.GONE
+            return
+        }
+        hudTelemetry.visibility = View.VISIBLE
         val memInfo = ActivityManager.MemoryInfo()
         val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         am?.getMemoryInfo(memInfo)
@@ -2335,7 +2395,7 @@ class MainActivity : Activity() {
         if (currentScreen == Screen.SESSION) {
             updateSessionTelemetry()
             ui.removeCallbacks(telemetryPoll)
-            ui.postDelayed(telemetryPoll, 5_000L)
+            ui.postDelayed(telemetryPoll, if (hasFrame) 5_000L else 1_000L)
         }
     }
 
