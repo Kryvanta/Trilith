@@ -12,7 +12,6 @@ import java.util.UUID
 /** Manages the host/guest WebDAV shared folder (`files/shared/`, mounted in macOS at `http://10.0.2.4/`). */
 object SharedFolder {
     const val WEBDAV_URL = "http://10.0.2.4/"
-    const val LIGHTEN_URL = "http://10.0.2.4/.trilith/lighten"
     const val MOUNT_CMD = "osascript -e 'mount volume \"http://10.0.2.4/\"'\n"
     const val LIGHTEN_CMD = "curl -s http://10.0.2.4/.trilith/lighten | sh\n"
 

@@ -106,10 +106,10 @@ done:
 JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_extractBootRom(JNIEnv *env, jclass cls, jstring jblock,
                                                                                jstring jrom) {
     (void)cls;
-    const char *b = (*env)->GetStringUTFChars(env, jblock, NULL);
-    const char *r = (*env)->GetStringUTFChars(env, jrom, NULL);
-    int rc = extract_rom(b, r);
-    (*env)->ReleaseStringUTFChars(env, jblock, b);
-    (*env)->ReleaseStringUTFChars(env, jrom, r);
+    const char *b = jblock ? (*env)->GetStringUTFChars(env, jblock, NULL) : NULL;
+    const char *r = jrom ? (*env)->GetStringUTFChars(env, jrom, NULL) : NULL;
+    int rc = (b && r) ? extract_rom(b, r) : 1;
+    if (b) (*env)->ReleaseStringUTFChars(env, jblock, b);
+    if (r) (*env)->ReleaseStringUTFChars(env, jrom, r);
     return rc == 0;
 }

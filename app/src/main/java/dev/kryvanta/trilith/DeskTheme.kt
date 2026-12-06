@@ -96,7 +96,7 @@ object Desk {
 object DeskIcons {
     enum class Kind {
         TRILITH, MAC, PLAY, SETTINGS, DOWNLOAD, EYE_SLASH, KEYBOARD, ZOOM_IN, ZOOM_OUT,
-        INFO, POWER, CHEVRON_RIGHT, CLIPBOARD, HIDE_KEYBOARD, SLIDERS
+        INFO, POWER, CHEVRON_RIGHT, HIDE_KEYBOARD, SLIDERS
     }
 
     fun icon(ctx: Context, kind: Kind, sizeDp: Float = 20f, tint: Int = Desk.TEXT): Drawable =
@@ -118,6 +118,9 @@ object DeskIcons {
             style = Paint.Style.FILL
         }
 
+        private val rect = RectF()
+        private val path = Path()
+
         override fun getIntrinsicWidth(): Int = px
         override fun getIntrinsicHeight(): Int = px
 
@@ -134,23 +137,26 @@ object DeskIcons {
             canvas.translate(cx - 12f * u, cy - 12f * u)
             when (kind) {
                 Kind.TRILITH -> {
-                    canvas.drawRoundRect(RectF(3f * u, 3.5f * u, 21f * u, 8.2f * u), 1.6f * u, 1.6f * u, fillPaint)
-                    canvas.drawRoundRect(RectF(4.2f * u, 10.2f * u, 9.6f * u, 20.5f * u), 1.4f * u, 1.4f * u, fillPaint)
-                    canvas.drawRoundRect(RectF(14.4f * u, 10.2f * u, 19.8f * u, 20.5f * u), 1.4f * u, 1.4f * u, fillPaint)
+                    rect.set(3f * u, 3.5f * u, 21f * u, 8.2f * u)
+                    canvas.drawRoundRect(rect, 1.6f * u, 1.6f * u, fillPaint)
+                    rect.set(4.2f * u, 10.2f * u, 9.6f * u, 20.5f * u)
+                    canvas.drawRoundRect(rect, 1.4f * u, 1.4f * u, fillPaint)
+                    rect.set(14.4f * u, 10.2f * u, 19.8f * u, 20.5f * u)
+                    canvas.drawRoundRect(rect, 1.4f * u, 1.4f * u, fillPaint)
                 }
                 Kind.MAC -> {
-                    canvas.drawRoundRect(RectF(1f * u, 4f * u, 23f * u, 17f * u), 2f * u, 2f * u, strokePaint)
+                    rect.set(1f * u, 4f * u, 23f * u, 17f * u)
+                    canvas.drawRoundRect(rect, 2f * u, 2f * u, strokePaint)
                     canvas.drawLine(8f * u, 21f * u, 16f * u, 21f * u, strokePaint)
                     canvas.drawLine(12f * u, 17f * u, 12f * u, 21f * u, strokePaint)
                 }
                 Kind.PLAY -> {
-                    val p = Path().apply {
-                        moveTo(7f * u, 4.5f * u)
-                        lineTo(19.5f * u, 12f * u)
-                        lineTo(7f * u, 19.5f * u)
-                        close()
-                    }
-                    canvas.drawPath(p, fillPaint)
+                    path.reset()
+                    path.moveTo(7f * u, 4.5f * u)
+                    path.lineTo(19.5f * u, 12f * u)
+                    path.lineTo(7f * u, 19.5f * u)
+                    path.close()
+                    canvas.drawPath(path, fillPaint)
                 }
                 Kind.SETTINGS -> {
                     canvas.drawCircle(12f * u, 12f * u, 3f * u, strokePaint)
@@ -160,12 +166,11 @@ object DeskIcons {
                         4.6f, 9f, 3f, 7.8f, 5f, 4.3f, 6.9f, 5.1f, 9.5f, 3.6f, 10f, 1.7f,
                         14f, 1.7f, 14.5f, 3.6f, 17.1f, 5.1f, 19f, 4.3f, 21f, 7.8f, 19.4f, 9f
                     )
-                    val p = Path().apply {
-                        moveTo(pts[0] * u, pts[1] * u)
-                        for (i in 2 until pts.size step 2) lineTo(pts[i] * u, pts[i + 1] * u)
-                        close()
-                    }
-                    canvas.drawPath(p, strokePaint)
+                    path.reset()
+                    path.moveTo(pts[0] * u, pts[1] * u)
+                    for (i in 2 until pts.size step 2) path.lineTo(pts[i] * u, pts[i + 1] * u)
+                    path.close()
+                    canvas.drawPath(path, strokePaint)
                 }
                 Kind.SLIDERS -> {
                     canvas.drawLine(4f * u, 7f * u, 20f * u, 7f * u, strokePaint)
@@ -178,25 +183,24 @@ object DeskIcons {
                 Kind.DOWNLOAD -> {
                     canvas.drawCircle(12f * u, 12f * u, 9f * u, strokePaint)
                     canvas.drawLine(12f * u, 7.5f * u, 12f * u, 15.5f * u, strokePaint)
-                    val p = Path().apply {
-                        moveTo(8.5f * u, 12.5f * u)
-                        lineTo(12f * u, 16f * u)
-                        lineTo(15.5f * u, 12.5f * u)
-                    }
-                    canvas.drawPath(p, strokePaint)
+                    path.reset()
+                    path.moveTo(8.5f * u, 12.5f * u)
+                    path.lineTo(12f * u, 16f * u)
+                    path.lineTo(15.5f * u, 12.5f * u)
+                    canvas.drawPath(path, strokePaint)
                 }
                 Kind.EYE_SLASH -> {
-                    val p = Path().apply {
-                        moveTo(3f * u, 12f * u)
-                        quadTo(12f * u, 4.5f * u, 21f * u, 12f * u)
-                        quadTo(12f * u, 19.5f * u, 3f * u, 12f * u)
-                    }
-                    canvas.drawPath(p, strokePaint)
+                    path.reset()
+                    path.moveTo(3f * u, 12f * u)
+                    path.quadTo(12f * u, 4.5f * u, 21f * u, 12f * u)
+                    path.quadTo(12f * u, 19.5f * u, 3f * u, 12f * u)
+                    canvas.drawPath(path, strokePaint)
                     canvas.drawCircle(12f * u, 12f * u, 2.4f * u, fillPaint)
                     canvas.drawLine(4.5f * u, 4.5f * u, 19.5f * u, 19.5f * u, strokePaint)
                 }
                 Kind.KEYBOARD -> {
-                    canvas.drawRoundRect(RectF(1f * u, 6f * u, 23f * u, 18f * u), 2f * u, 2f * u, strokePaint)
+                    rect.set(1f * u, 6f * u, 23f * u, 18f * u)
+                    canvas.drawRoundRect(rect, 2f * u, 2f * u, strokePaint)
                     for ((x0, x1) in listOf(5f to 7f, 10f to 12f, 15f to 17f, 19f to 19.5f)) {
                         canvas.drawLine(x0 * u, 10f * u, x1 * u, 10f * u, strokePaint)
                     }
@@ -216,29 +220,25 @@ object DeskIcons {
                     canvas.drawLine(12f * u, 7.5f * u, 12f * u, 7.7f * u, strokePaint)
                 }
                 Kind.POWER -> {
-                    canvas.drawArc(RectF(4.5f * u, 4.5f * u, 19.5f * u, 19.5f * u), -55f, 290f, false, strokePaint)
+                    rect.set(4.5f * u, 4.5f * u, 19.5f * u, 19.5f * u)
+                    canvas.drawArc(rect, -55f, 290f, false, strokePaint)
                     canvas.drawLine(12f * u, 3.5f * u, 12f * u, 11.5f * u, strokePaint)
                 }
                 Kind.CHEVRON_RIGHT -> {
-                    val p = Path().apply {
-                        moveTo(9f * u, 6f * u)
-                        lineTo(15f * u, 12f * u)
-                        lineTo(9f * u, 18f * u)
-                    }
-                    canvas.drawPath(p, strokePaint)
-                }
-                Kind.CLIPBOARD -> {
-                    canvas.drawRoundRect(RectF(5.5f * u, 5f * u, 18.5f * u, 20f * u), 2f * u, 2f * u, strokePaint)
-                    canvas.drawRoundRect(RectF(9f * u, 3f * u, 15f * u, 6.5f * u), 1f * u, 1f * u, strokePaint)
+                    path.reset()
+                    path.moveTo(9f * u, 6f * u)
+                    path.lineTo(15f * u, 12f * u)
+                    path.lineTo(9f * u, 18f * u)
+                    canvas.drawPath(path, strokePaint)
                 }
                 Kind.HIDE_KEYBOARD -> {
-                    canvas.drawRoundRect(RectF(4f * u, 5f * u, 20f * u, 13.5f * u), 2f * u, 2f * u, strokePaint)
-                    val p = Path().apply {
-                        moveTo(8.5f * u, 16.5f * u)
-                        lineTo(12f * u, 20f * u)
-                        lineTo(15.5f * u, 16.5f * u)
-                    }
-                    canvas.drawPath(p, strokePaint)
+                    rect.set(4f * u, 5f * u, 20f * u, 13.5f * u)
+                    canvas.drawRoundRect(rect, 2f * u, 2f * u, strokePaint)
+                    path.reset()
+                    path.moveTo(8.5f * u, 16.5f * u)
+                    path.lineTo(12f * u, 20f * u)
+                    path.lineTo(15.5f * u, 16.5f * u)
+                    canvas.drawPath(path, strokePaint)
                 }
             }
             canvas.restore()

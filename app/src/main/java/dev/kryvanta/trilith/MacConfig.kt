@@ -118,6 +118,8 @@ class MacConfig(private val context: Context, val dir: File) {
                 dir.mkdirs()
                 flag.writeText("1\n")
             }
+        }.onFailure { e ->
+            android.util.Log.w("MacConfig", "Failed to update sound flag: ${e.message}")
         }
     }
 
@@ -171,6 +173,8 @@ class MacConfig(private val context: Context, val dir: File) {
                 scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
             }
             tmp.renameTo(previewFile)
+        }.onFailure { e ->
+            android.util.Log.w("MacConfig", "Failed to save preview: ${e.message}")
         }
         if (scaled !== src) scaled.recycle()
     }
@@ -182,6 +186,8 @@ class MacConfig(private val context: Context, val dir: File) {
         runCatching {
             dir.mkdirs()
             File(dir, name).writeText("$content\n")
+        }.onFailure { e ->
+            android.util.Log.w("MacConfig", "Failed to write $name: ${e.message}")
         }
     }
 

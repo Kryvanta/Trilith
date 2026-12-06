@@ -44,8 +44,12 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import dev.kryvanta.trilith.privilege.PrivilegeSnapshot
+import dev.kryvanta.trilith.privilege.PrivilegeTier
+import dev.kryvanta.trilith.privilege.TrilithPrivilegeManager
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -147,9 +151,10 @@ class MainActivity : Activity() {
     private var lastSyncedClipboard: String? = null
     private var highTempStreak = 0
 
-    private var picture: Bitmap? = null
-    private val bitmaps = arrayOfNulls<Bitmap>(2)
-    private var frontBitmap = 0
+    private var cachedPreviewKey: String? = null
+    private var cachedPreviewBitmap: Bitmap? = null
+    private var cachedMacsKey: String? = null
+    private var onSettingsOpened: (() -> Unit)? = null
     private val frameDims = IntArray(2)
     private val previewCaptureInFlight = AtomicBoolean(false)
 
@@ -176,6 +181,10 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TrilithPrivilegeManager.init(applicationContext)
+        TrilithPrivilegeManager.setOnChangedListener {
+            ui.post { if (::settingsContainer.isInitialized) buildSettingsContent() }
+        }
         installRamMb = minOf(3072, MacConfig.defaultRamMb(this))
         AppUpdates.installCrashHandler(this)
         AppUpdates.onChange = { if (::settingsContainer.isInitialized) buildSettingsContent() }
@@ -760,116 +769,84 @@ class MainActivity : Activity() {
             { macConfig.setRefreshHz(it) }
         )
 
-        // Audio toggle card
-        val audioCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
-            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+        fun addToggleCard(
+            title: String,
+            subtitle: String?,
+            isChecked: () -> Boolean,
+            onToggle: () -> Unit,
+            bottomMarginDp: Float = 10f,
+        ) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+                setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+            }
+            val labelView: View = if (subtitle != null) {
+                LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(TextView(this@MainActivity).apply {
+                        text = title
+                        textSize = 15f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Desk.TEXT)
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = subtitle
+                        textSize = 12f
+                        setTextColor(Desk.DIM)
+                    }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
+                }
+            } else {
+                TextView(this).apply {
+                    text = title
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Desk.TEXT)
+                }
+            }
+            val pill = TextView(this).apply {
+                textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+            }
+            fun syncPill() {
+                val on = isChecked()
+                pill.text = getString(if (on) R.string.state_on else R.string.state_off)
+                pill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
+                pill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
+            }
+            syncPill()
+            card.setOnClickListener {
+                onToggle()
+                syncPill()
+            }
+            card.addView(labelView, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (subtitle != null) marginEnd = dp(10f)
+            })
+            card.addView(pill)
+            settingsContainer.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(bottomMarginDp) })
         }
-        val audioLabel = TextView(this).apply {
-            text = getString(R.string.config_sound_card)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-        }
-        val audioPill = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
-        }
-        fun syncAudioPill() {
-            val on = macConfig.soundEnabled()
-            audioPill.text = getString(if (on) R.string.state_on else R.string.state_off)
-            audioPill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
-            audioPill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
-        }
-        syncAudioPill()
-        audioCard.setOnClickListener {
-            macConfig.setSoundEnabled(!macConfig.soundEnabled())
-            syncAudioPill()
-        }
-        audioCard.addView(audioLabel, LinearLayout.LayoutParams(0, -2, 1f))
-        audioCard.addView(audioPill)
-        settingsContainer.addView(audioCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
 
-        // Background idle pause toggle card
-        val bgPauseCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
-            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
-        }
-        val bgPauseCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        bgPauseCol.addView(TextView(this).apply {
-            text = getString(R.string.config_bg_pause)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-        })
-        bgPauseCol.addView(TextView(this).apply {
-            text = getString(R.string.config_bg_pause_note)
-            textSize = 12f
-            setTextColor(Desk.DIM)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
-        val bgPausePill = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
-        }
-        fun syncBgPausePill() {
-            val on = MacConfig.backgroundPauseEnabled(this)
-            bgPausePill.text = getString(if (on) R.string.state_on else R.string.state_off)
-            bgPausePill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
-            bgPausePill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
-        }
-        syncBgPausePill()
-        bgPauseCard.setOnClickListener {
-            MacConfig.setBackgroundPauseEnabled(this, !MacConfig.backgroundPauseEnabled(this))
-            syncBgPausePill()
-        }
-        bgPauseCard.addView(bgPauseCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10f) })
-        bgPauseCard.addView(bgPausePill)
-        settingsContainer.addView(bgPauseCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
-
-        // Thermal protection toggle card
-        val thermalCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
-            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
-        }
-        val thermalCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        thermalCol.addView(TextView(this).apply {
-            text = getString(R.string.config_thermal_guard)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-        })
-        thermalCol.addView(TextView(this).apply {
-            text = getString(R.string.config_thermal_guard_note)
-            textSize = 12f
-            setTextColor(Desk.DIM)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
-        val thermalPill = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
-        }
-        fun syncThermalPill() {
-            val on = MacConfig.thermalGuardEnabled(this)
-            thermalPill.text = getString(if (on) R.string.state_on else R.string.state_off)
-            thermalPill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
-            thermalPill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
-        }
-        syncThermalPill()
-        thermalCard.setOnClickListener {
-            MacConfig.setThermalGuardEnabled(this, !MacConfig.thermalGuardEnabled(this))
-            syncThermalPill()
-        }
-        thermalCard.addView(thermalCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10f) })
-        thermalCard.addView(thermalPill)
-        settingsContainer.addView(thermalCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+        // Audio, background pause, and thermal protection toggle cards
+        addToggleCard(
+            title = getString(R.string.config_sound_card),
+            subtitle = null,
+            isChecked = { macConfig.soundEnabled() },
+            onToggle = { macConfig.setSoundEnabled(!macConfig.soundEnabled()) },
+        )
+        addToggleCard(
+            title = getString(R.string.config_bg_pause),
+            subtitle = getString(R.string.config_bg_pause_note),
+            isChecked = { MacConfig.backgroundPauseEnabled(this) },
+            onToggle = { MacConfig.setBackgroundPauseEnabled(this, !MacConfig.backgroundPauseEnabled(this)) },
+        )
+        addToggleCard(
+            title = getString(R.string.config_thermal_guard),
+            subtitle = getString(R.string.config_thermal_guard_note),
+            isChecked = { MacConfig.thermalGuardEnabled(this) },
+            onToggle = { MacConfig.setThermalGuardEnabled(this, !MacConfig.thermalGuardEnabled(this)) },
+        )
 
         // Shared folder & clipboard card
         val sharedRoot = SharedFolder.dir(this)
@@ -920,44 +897,15 @@ class MainActivity : Activity() {
         settingsContainer.addView(sharedCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
 
         // Session telemetry HUD toggle card
-        val telemetryCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
-            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
-        }
-        val telemetryCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        telemetryCol.addView(TextView(this).apply {
-            text = getString(R.string.config_telemetry_hud)
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-        })
-        telemetryCol.addView(TextView(this).apply {
-            text = getString(R.string.config_telemetry_hud_note)
-            textSize = 12f
-            setTextColor(Desk.DIM)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
-        val telemetryPill = TextView(this).apply {
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
-        }
-        fun syncTelemetryPill() {
-            val on = MacConfig.telemetryHudEnabled(this)
-            telemetryPill.text = getString(if (on) R.string.state_on else R.string.state_off)
-            telemetryPill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
-            telemetryPill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
-        }
-        syncTelemetryPill()
-        telemetryCard.setOnClickListener {
-            MacConfig.setTelemetryHudEnabled(this, !MacConfig.telemetryHudEnabled(this))
-            syncTelemetryPill()
-            updateSessionTelemetry()
-        }
-        telemetryCard.addView(telemetryCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10f) })
-        telemetryCard.addView(telemetryPill)
-        settingsContainer.addView(telemetryCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+        addToggleCard(
+            title = getString(R.string.config_telemetry_hud),
+            subtitle = getString(R.string.config_telemetry_hud_note),
+            isChecked = { MacConfig.telemetryHudEnabled(this) },
+            onToggle = {
+                MacConfig.setTelemetryHudEnabled(this, !MacConfig.telemetryHudEnabled(this))
+                updateSessionTelemetry()
+            },
+        )
 
         // Diagnostics & shaders card
         addHeading(getString(R.string.config_engine_shaders))
@@ -1010,7 +958,85 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         diagCard.addView(selfTestText, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
-        settingsContainer.addView(diagCard)
+        settingsContainer.addView(diagCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+
+        // Privilege tier & VM stability boost (Root / Shizuku / Non-Root)
+        addHeading(getString(R.string.config_privilege_boost))
+        val privCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+        }
+        val privStatusView = TextView(this).apply {
+            text = getString(R.string.privilege_checking)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Desk.TEXT)
+        }
+        val privDetailView = TextView(this).apply {
+            text = getString(R.string.privilege_desc)
+            textSize = 12.5f
+            setTextColor(Desk.DIM)
+        }
+        val grantShizukuBtn = TextView(this).apply {
+            text = getString(R.string.action_grant_shizuku)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.ACCENT_LIGHT)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.RAISED)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            visibility = View.GONE
+            setOnClickListener { TrilithPrivilegeManager.requestShizukuPermission() }
+        }
+        val disablePhantomBtn = TextView(this).apply {
+            text = getString(R.string.action_disable_phantom)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.ON_ACCENT)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.ACCENT)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            visibility = View.GONE
+        }
+        fun renderPriv(snap: PrivilegeSnapshot) {
+            privStatusView.text = "${getString(R.string.config_privilege_tier)}: ${snap.tier.label}"
+            privStatusView.setTextColor(when (snap.tier) {
+                PrivilegeTier.ROOT -> Desk.GOOD
+                PrivilegeTier.SHIZUKU -> Desk.ACCENT_LIGHT
+                PrivilegeTier.NONE -> Desk.TEXT
+            })
+            privDetailView.text = snap.detail
+            grantShizukuBtn.visibility = if (snap.shizukuRunning && !snap.shizukuGranted) View.VISIBLE else View.GONE
+            disablePhantomBtn.visibility = if (snap.tier != PrivilegeTier.NONE) View.VISIBLE else View.GONE
+        }
+        disablePhantomBtn.setOnClickListener {
+            disablePhantomBtn.isEnabled = false
+            thread(name = "Trilith phantom", isDaemon = true) {
+                val updated = TrilithPrivilegeManager.disablePhantomAndWhitelist(packageName)
+                ui.post {
+                    disablePhantomBtn.isEnabled = true
+                    renderPriv(updated)
+                    Toast.makeText(this@MainActivity, updated.detail, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        privCard.addView(privStatusView)
+        privCard.addView(privDetailView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f) })
+        privCard.addView(grantShizukuBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
+        privCard.addView(disablePhantomBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
+        settingsContainer.addView(privCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+        var privProbed = false
+        onSettingsOpened = {
+            if (!privProbed) {
+                privProbed = true
+                thread(name = "Trilith priv probe", isDaemon = true) {
+                    val snap = TrilithPrivilegeManager.probe()
+                    ui.post { renderPriv(snap) }
+                }
+            }
+        }
+        if (currentTab == HubTab.SETTINGS) onSettingsOpened?.invoke()
 
         // Updates (as in iDesk and Olyvexis): GitHub Releases, checked at launch unless turned off here.
         addHeading("Updates")
@@ -1087,7 +1113,7 @@ class MainActivity : Activity() {
 
     private var selectedRelease = MacInstaller.RELEASES.first()
     private var installRamMb = 3072
-    private var installCpus = 4
+    private var installCpus = 2
     private var installDeleteAfter = true
     private var installNameText = "Mac 2"
 
@@ -1399,6 +1425,7 @@ class MainActivity : Activity() {
         styleTab(tabMacsInd, tabMacsIcon, tabMacsLabel, DeskIcons.Kind.MAC, tab == HubTab.MACS)
         styleTab(tabInstallInd, tabInstallIcon, tabInstallLabel, DeskIcons.Kind.DOWNLOAD, tab == HubTab.INSTALL)
         styleTab(tabSettingsInd, tabSettingsIcon, tabSettingsLabel, DeskIcons.Kind.SETTINGS, tab == HubTab.SETTINGS)
+        if (tab == HubTab.SETTINGS) onSettingsOpened?.invoke()
     }
 
     private fun refreshHubUi() {
@@ -1408,14 +1435,21 @@ class MainActivity : Activity() {
 
         macTitleView.text = macConfig.displayName
         val (dw, dh) = macConfig.displaySize()
-        heroResBadge.text = "${dw}×${dh} · ${macConfig.refreshHz()}Hz"
+        heroResBadge.text = "${dw}x${dh} - ${macConfig.refreshHz()}Hz"
 
-        val preview = macConfig.loadPreview()
+        val pf = macConfig.previewFile
+        val previewKey = if (pf.exists()) "${pf.path}:${pf.lastModified()}:${pf.length()}" else ""
+        if (previewKey != cachedPreviewKey) {
+            cachedPreviewKey = previewKey
+            cachedPreviewBitmap = if (previewKey.isNotEmpty()) macConfig.loadPreview() else null
+        }
+        val preview = cachedPreviewBitmap
         if (preview != null) {
             previewImage.setImageBitmap(preview)
             previewImage.visibility = View.VISIBLE
             previewPlaceholder.visibility = View.GONE
         } else {
+            previewImage.setImageDrawable(null)
             previewImage.visibility = View.GONE
             previewPlaceholder.visibility = View.VISIBLE
         }
@@ -1524,51 +1558,56 @@ class MainActivity : Activity() {
         }
 
         val allMacs = MacConfig.listMacs(this)
-        if (allMacs.size > 1) {
-            otherMacsRow.removeAllViews()
-            otherMacsRow.visibility = View.VISIBLE
-            otherMacsRow.addView(TextView(this).apply {
-                text = "Workstations"
-                textSize = 12f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Desk.DIM)
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f); leftMargin = dp(4f) })
-            for (m in allMacs) {
-                if (m.id == macConfig.id) continue
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    background = Desk.roundedRipple(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
-                    setPadding(dp(15f), dp(12f), dp(15f), dp(12f))
-                    setOnClickListener {
-                        if (TrilithCore.state() == 0 || TrilithCore.state() == 2) {
-                            MacConfig.select(this@MainActivity, m.id)
-                            macConfig = m
-                            buildSettingsContent()
-                            refreshHubUi()
+        val macsKey = "${macConfig.id}|" + allMacs.joinToString(",") { "${it.id}:${it.summaryLine()}" }
+        if (macsKey != cachedMacsKey) {
+            cachedMacsKey = macsKey
+            if (allMacs.size > 1) {
+                otherMacsRow.removeAllViews()
+                otherMacsRow.visibility = View.VISIBLE
+                otherMacsRow.addView(TextView(this).apply {
+                    text = "Workstations"
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Desk.DIM)
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f); leftMargin = dp(4f) })
+                for (m in allMacs) {
+                    if (m.id == macConfig.id) continue
+                    val card = LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        background = Desk.roundedRipple(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
+                        setPadding(dp(15f), dp(12f), dp(15f), dp(12f))
+                        setOnClickListener {
+                            if (TrilithCore.state() == 0 || TrilithCore.state() == 2) {
+                                MacConfig.select(this@MainActivity, m.id)
+                                macConfig = m
+                                buildSettingsContent()
+                                refreshHubUi()
+                            }
                         }
                     }
+                    val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                    col.addView(TextView(this).apply {
+                        text = m.displayName
+                        textSize = 15f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Desk.TEXT)
+                    })
+                    col.addView(TextView(this).apply {
+                        text = m.summaryLine()
+                        textSize = 12f
+                        setTextColor(Desk.DIM)
+                    })
+                    card.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                    card.addView(ImageView(this).apply {
+                        setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.CHEVRON_RIGHT, 16f, Desk.FAINT))
+                    })
+                    otherMacsRow.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) })
                 }
-                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-                col.addView(TextView(this).apply {
-                    text = m.displayName
-                    textSize = 15f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Desk.TEXT)
-                })
-                col.addView(TextView(this).apply {
-                    text = m.summaryLine()
-                    textSize = 12f
-                    setTextColor(Desk.DIM)
-                })
-                card.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-                card.addView(ImageView(this).apply {
-                    setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.CHEVRON_RIGHT, 16f, Desk.FAINT))
-                })
-                otherMacsRow.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) })
+            } else {
+                otherMacsRow.removeAllViews()
+                otherMacsRow.visibility = View.GONE
             }
-        } else {
-            otherMacsRow.visibility = View.GONE
         }
     }
 
@@ -2141,10 +2180,6 @@ class MainActivity : Activity() {
         hasFrame = false
         guestW = 0
         guestH = 0
-        picture = null
-        bitmaps[0] = null
-        bitmaps[1] = null
-        frontBitmap = 0
         frameGeneration = 0L
         previewCapturedForBoot = false
         sessionStartedMs = System.currentTimeMillis()
@@ -2250,10 +2285,6 @@ class MainActivity : Activity() {
         if (currentScreen == Screen.SESSION) {
             if (keyboardOpen) {
                 toggleKeyboard(false)
-                return
-            }
-            if (TrilithCore.state() == 1 || TrilithCore.state() == 3 || TrilithCore.state() == 4) {
-                switchToScreen(Screen.HUB)
                 return
             }
             switchToScreen(Screen.HUB)
@@ -2444,7 +2475,7 @@ class MainActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(e: KeyEvent): Boolean {
-        if (TrilithCore.state() != 1) return super.dispatchKeyEvent(e)
+        if (currentScreen != Screen.SESSION || TrilithCore.state() != 1) return super.dispatchKeyEvent(e)
         val down = e.action == KeyEvent.ACTION_DOWN
         if (e.keyCode == KeyEvent.KEYCODE_VOLUME_UP || e.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (e.repeatCount == 0) {
@@ -2486,6 +2517,13 @@ class MainActivity : Activity() {
                 macConfig.displayName
             }
         }
+        val batIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val tenthsC = batIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+        val tempC = tenthsC / 10
+        if (TrilithCore.state() == 1) {
+            pollGuestClipboard()
+            checkThermalGuard(tempC)
+        }
         if (!MacConfig.telemetryHudEnabled(this)) {
             hudTelemetry.visibility = View.GONE
             return
@@ -2500,9 +2538,6 @@ class MainActivity : Activity() {
         } else {
             "${availMb} MB"
         }
-        val batIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        val tenthsC = batIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
-        val tempC = tenthsC / 10
         hudTelemetry.text = getString(R.string.session_telemetry, freeText, tempC)
         hudTelemetry.setTextColor(
             when {
@@ -2511,10 +2546,6 @@ class MainActivity : Activity() {
                 else -> Desk.DIM
             }
         )
-        if (TrilithCore.state() == 1) {
-            pollGuestClipboard()
-            checkThermalGuard(tempC)
-        }
     }
 
     private fun openSharedFolderManager() {
@@ -2678,6 +2709,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        TrilithPrivilegeManager.release()
         AppUpdates.onChange = null
         cleanupModifierBar?.invoke()
         ui.removeCallbacks(refresh)

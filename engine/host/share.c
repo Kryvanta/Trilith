@@ -101,8 +101,11 @@ typedef struct Text {
 
 static void add(Text *t, const char *s, size_t n) {
     if (t->len + n + 1 > t->cap) {
-        t->cap = (t->len + n + 1) * 2;
-        t->s = realloc(t->s, t->cap);
+        size_t next_cap = (t->len + n + 1) * 2;
+        char *next = realloc(t->s, next_cap);
+        if (!next) return;
+        t->s = next;
+        t->cap = next_cap;
     }
     memcpy(t->s + t->len, s, n);
     t->len += n;
@@ -257,6 +260,7 @@ static int respond(Conn *c, Request *r, int status, const char *reason, const ch
     char head[2048];
     int n = snprintf(head, sizeof head, "HTTP/1.1 %d %s\r\nServer: Trilith\r\nContent-Length: %zu\r\n%s%s\r\n", status, reason, len,
                      headers ? headers : "", r->close ? "Connection: close\r\n" : "");
+    if (n < 0 || (size_t)n >= sizeof head) return -1;
     if (send_all(c->fd, head, (size_t)n) != 0) return -1;
     return (body && len && strcmp(r->method, "HEAD") != 0) ? send_all(c->fd, body, len) : 0;
 }
@@ -424,12 +428,26 @@ static int do_get(Conn *c, Request *r) {
                      "Last-Modified: %s\r\nETag: \"%llx-%llx\"\r\n",
                      partial ? "206 Partial Content" : "200 OK", len, modified, (unsigned long long)st.st_size,
                      (unsigned long long)st.st_mtimespec.tv_sec);
-    if (partial) n += snprintf(head + n, sizeof head - (size_t)n, "Content-Range: bytes %lld-%lld/%lld\r\n", from, to, (long long)st.st_size);
-    n += snprintf(head + n, sizeof head - (size_t)n, "%s\r\n", r->close ? "Connection: close\r\n" : "");
+    if (partial && n >= 0 && (size_t)n < sizeof head) {
+        int extra = snprintf(head + n, sizeof head - (size_t)n, "Content-Range: bytes %lld-%lld/%lld\r\n", from, to, (long long)st.st_size);
+        n = (extra < 0) ? -1 : n + extra;
+    }
+    if (n >= 0 && (size_t)n < sizeof head) {
+        int extra = snprintf(head + n, sizeof head - (size_t)n, "%s\r\n", r->close ? "Connection: close\r\n" : "");
+        n = (extra < 0) ? -1 : n + extra;
+    }
+    if (n < 0 || (size_t)n >= sizeof head) {
+        close(fd);
+        return -1;
+    }
     int rc = send_all(c->fd, head, (size_t)n);
     if (rc == 0 && strcmp(r->method, "HEAD") != 0) {
         static const size_t piece = 256 * 1024;
         char *buf = malloc(piece);
+        if (!buf) {
+            close(fd);
+            return -1;
+        }
         long long at = from, left = len;
         while (rc == 0 && left > 0) {
             ssize_t got = pread(fd, buf, (size_t)left < piece ? (size_t)left : piece, at);
@@ -474,6 +492,11 @@ static int do_put(Conn *c, Request *r) {
     body_ready(c, r);
     static const size_t piece = 256 * 1024;
     char *buf = malloc(piece);
+    if (!buf) {
+        close(fd);
+        unlink(temp);
+        return respond_empty(c, r, 500, "Internal Server Error");
+    }
     int full = 0;
     for (;;) {
         ssize_t got = body_read(c, r, buf, piece);
@@ -551,9 +574,19 @@ static int do_lock(Conn *c, Request *r) {
     static unsigned long counter;
     char token[128];
     const char *open_ = strchr(r->if_header, '<'), *end = open_ ? strchr(open_, '>') : NULL;
-    if (open_ && end && (size_t)(end - open_) < sizeof token) { /* a refresh keeps its token */
-        snprintf(token, sizeof token, "%.*s", (int)(end - open_ - 1), open_ + 1);
-    } else {
+    int valid_tok = 0;
+    if (open_ && end && end > open_ + 1 && (size_t)(end - open_ - 1) < sizeof token) { /* a refresh keeps its token */
+        valid_tok = 1;
+        for (const char *p = open_ + 1; p < end; p++) {
+            unsigned char ch = (unsigned char)*p;
+            if (ch < 0x20 || ch == 0x7f || ch == '<' || ch == '>' || ch == '&' || ch == '"' || ch == '\'') {
+                valid_tok = 0;
+                break;
+            }
+        }
+        if (valid_tok) snprintf(token, sizeof token, "%.*s", (int)(end - open_ - 1), open_ + 1);
+    }
+    if (!valid_tok) {
         snprintf(token, sizeof token, "opaquelocktoken:trilith-%lx-%lx", (unsigned long)time(NULL), __atomic_add_fetch(&counter, 1, __ATOMIC_RELAXED));
     }
     int status = 200;
@@ -571,6 +604,7 @@ static int do_lock(Conn *c, Request *r) {
              "<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope><D:depth>0</D:depth>"
              "<D:timeout>Second-3600</D:timeout><D:locktoken><D:href>%s</D:href></D:locktoken></D:activelock></D:lockdiscovery></D:prop>",
          token);
+    if (!t.s) return respond_empty(c, r, 500, "Internal Server Error");
     char headers[256];
     snprintf(headers, sizeof headers, "Content-Type: application/xml; charset=utf-8\r\nLock-Token: <%s>\r\n", token);
     int rc = respond(c, r, status, status == 201 ? "Created" : "OK", headers, t.s, t.len);
@@ -806,7 +840,7 @@ static int read_request(Conn *c, Request *r) {
 }
 
 static int handle(Conn *c, Request *r) {
-    if (!strncmp(r->path, "/.trilith/", 8)) return serve_trilith(c, r);
+    if (!strncmp(r->path, "/.trilith/", 10)) return serve_trilith(c, r);
     const char *m = r->method;
     if (!strcmp(m, "OPTIONS")) {
         if (body_discard(c, r) != 0) return -1;
@@ -833,6 +867,11 @@ static int handle(Conn *c, Request *r) {
 static void *connection(void *arg) {
     Conn *c = arg;
     Request *r = malloc(sizeof *r);
+    if (!r) {
+        close(c->fd);
+        free(c);
+        return NULL;
+    }
     for (;;) {
         int got = read_request(c, r);
         if (got <= 0) {
@@ -865,6 +904,10 @@ static void *listener(void *arg) {
         int on = 1;
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
         Conn *c = calloc(1, sizeof *c);
+        if (!c) {
+            close(fd);
+            continue;
+        }
         c->fd = fd;
         pthread_t t;
         pthread_attr_t a;

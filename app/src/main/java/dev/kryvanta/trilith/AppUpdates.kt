@@ -80,7 +80,7 @@ object AppUpdates {
                         val isNew = available?.version != release.version
                         available = release
                         lastResult = "Trilith ${release.version} is available."
-                        if (isNew || userAsked) toast(app, "${lastResult} Config → Update.")
+                        if (isNew || userAsked) toast(app, "$lastResult Config -> Update.")
                     } else {
                         available = null
                         lastResult = "Trilith $current is the latest version."
@@ -217,7 +217,7 @@ object AppUpdates {
                 }
             }
         }
-        return report?.takeIf { it.isNotBlank() }?.let { if (it.length > 6000) it.take(6000) + "\n…" else it }
+        return report?.takeIf { it.isNotBlank() }?.let { if (it.length > 6000) it.take(6000) + "\n..." else it }
     }
 
     /** At launch: shows the last run's crash, with Send report / Copy error. */
@@ -236,9 +236,9 @@ object AppUpdates {
 
     private fun issueUrl(context: Context, report: String): String {
         val v = version(context)
-        val short = if (report.length > 3000) report.take(3000) + "\n…" else report
+        val short = if (report.length > 3000) report.take(3000) + "\n..." else report
         val first = report.lineSequence().firstOrNull { it.startsWith("Exception:") }?.removePrefix("Exception:")?.trim()?.take(80)
-        val device = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}) · Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        val device = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}) - Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
         val body = """
             |**Trilith:** $v
             |**Thiết bị / Device:** $device
@@ -250,7 +250,7 @@ object AppUpdates {
             |```
         """.trimMargin()
         return Uri.parse("https://github.com/$REPO/issues/new").buildUpon()
-            .appendQueryParameter("title", "[Crash] Trilith $v" + (first?.let { " · $it" } ?: ""))
+            .appendQueryParameter("title", "[Crash] Trilith $v" + (first?.let { " - $it" } ?: ""))
             .appendQueryParameter("labels", "bug")
             .appendQueryParameter("body", body)
             .build().toString()
@@ -258,6 +258,7 @@ object AppUpdates {
 
     private fun open(context: Context, url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { e -> android.util.Log.w("AppUpdates", "Failed to open URL: ${e.message}") }
     }
 
     private fun toast(context: Context, text: String) = Toast.makeText(context, text, Toast.LENGTH_LONG).show()

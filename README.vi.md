@@ -21,7 +21,7 @@
 - **Điều khiển**: màn hình cảm ứng, bàn phím trên điện thoại hoặc chuột và bàn phím đã ghép với Android.
 - **Kết nối mạng**: Ethernet ảo dùng đường truyền của Android (Wi-Fi và Bluetooth trong macOS chưa được triển khai).
 - **Thư mục chung & clipboard**: máy chủ WebDAV tích hợp tại `http://10.0.2.4/` kèm trình quản lý tệp trên Android và cầu nối clipboard hai chiều.
-- **Nhiệt độ & hiệu năng**: 3 cấu hình Eco, Balanced, Performance, tự tạm dừng khi chạy nền và bảo vệ quá nhiệt ở 48 C.
+- **Nhiệt độ & hiệu năng**: 3 cấu hình Eco, Balanced, Performance, tự tạm dừng khi chạy nền, bảo vệ quá nhiệt ở 48 C, và đặc quyền 3 tầng `Root -> Shizuku -> Non-Root` (tắt Phantom Process Killer 1 chạm, whitelist pin và tự tối ưu `vm.max_map_count` / `renice` khi có Root).
 - **Trình cài đặt có hướng dẫn**: tự mở thẳng tab **macOS** khi chưa có bộ cài macOS, kèm cấu hình gợi ý và ước tính dung lượng trống.
 
 ## Trước khi cài đặt

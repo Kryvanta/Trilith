@@ -12,7 +12,10 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
+import dev.kryvanta.trilith.privilege.TrilithPrivilegeManager
 import java.util.concurrent.Executors
+import kotlin.concurrent.thread
 
 /**
  * Keeps the process in the foreground while a Mac runs: Android's low-memory killer stops background
@@ -29,10 +32,13 @@ class MacService : Service() {
         if (dir != null && (st == 0 || st == 2)) {
             cancelPendingPause()
             autoPausedInBackground = false
+            thread(name = "Trilith root boost", isDaemon = true) {
+                TrilithPrivilegeManager.applyRootVmBoost(Process.myPid())
+            }
             Thread {
                 MacConfig.syncBundledShaders(this@MacService)
                 val ramMb = intent.getIntExtra(EXTRA_RAM, MacConfig.defaultRamMb(this))
-                val cpus = intent.getIntExtra(EXTRA_CPUS, 4)
+                val cpus = intent.getIntExtra(EXTRA_CPUS, 2)
                 AppUpdates.recordVmMemory(this, "Mac boot", ramMb, cpus)
                 lastError = TrilithCore.boot(
                     dir,
@@ -112,6 +118,8 @@ class MacService : Service() {
                 ensureChannel(context)
                 context.getSystemService(NotificationManager::class.java)
                     .notify(1, buildNotification(context, paused))
+            }.onFailure { e ->
+                android.util.Log.w("MacService", "Failed to update notification: ${e.message}")
             }
         }
 

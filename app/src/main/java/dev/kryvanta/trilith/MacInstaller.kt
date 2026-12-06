@@ -134,14 +134,14 @@ class MacInstaller(private val context: Context) {
         String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
 
     fun stepName(step: Int): String = when (step) {
-        0 -> "Finding the Mac…"
-        1 -> "Starting the installer…"
-        2 -> "Writing macOS system image…"
-        3 -> "Verifying macOS…"
-        4 -> "Installing firmware…"
-        6, 7 -> "Installing system files…"
+        0 -> "Finding the Mac..."
+        1 -> "Starting the installer..."
+        2 -> "Writing macOS system image..."
+        3 -> "Verifying macOS..."
+        4 -> "Installing firmware..."
+        6, 7 -> "Installing system files..."
         100 -> "macOS installed"
-        else -> "Installing macOS…"
+        else -> "Installing macOS..."
     }
 
     fun resetIfFinished() {
@@ -170,7 +170,7 @@ class MacInstaller(private val context: Context) {
         cancelFlag.set(false)
         targetName = macName.ifBlank { "Mac" }
         phase = Phase.DOWNLOADING
-        statusMessage = "Connecting to Apple CDN…"
+        statusMessage = "Connecting to Apple CDN..."
         receivedBytes = if (haveImage(release)) release.bytes else resumablePartSize(release)
         expectedBytes = release.bytes
         speedBytesPerSec = 0L
@@ -193,7 +193,7 @@ class MacInstaller(private val context: Context) {
                 }
 
                 phase = Phase.PREPARING
-                statusMessage = "Preparing virtual Mac…"
+                statusMessage = "Preparing virtual Mac..."
                 val rom = findBootRom() ?: fetchBootRom()
 
                 val slugBase = targetName.lowercase(Locale.US).replace(Regex("[^a-z0-9]+"), "-").trim('-').ifEmpty { "mac" }
@@ -234,7 +234,7 @@ class MacInstaller(private val context: Context) {
                 val restoreRam = ramMb.coerceIn(2048, 4096)
 
                 phase = Phase.INSTALLING
-                statusMessage = "Starting DFU restore…"
+                statusMessage = "Starting DFU restore..."
                 AppUpdates.recordVmMemory(context, "Mac install", restoreRam, cpus)
                 val err = TrilithCore.install(
                     dstRom.path,
@@ -277,7 +277,10 @@ class MacInstaller(private val context: Context) {
 
                 if (TrilithCore.state() == 1) TrilithCore.stop()
                 runCatching { workDir.deleteRecursively() }
-                if (deleteAfter) runCatching { ipsw.delete() }
+                if (deleteAfter) {
+                    runCatching { ipsw.delete() }
+                    runCatching { receiptFile(release).delete() }
+                }
                 MacConfig.select(context, macDir.name)
                 phase = Phase.DONE
                 statusMessage = "$targetName is ready to boot."
@@ -287,10 +290,7 @@ class MacInstaller(private val context: Context) {
                 statusMessage = t.message ?: "Installation failed."
                 if (createdMacId != null) {
                     val partial = File(context.filesDir, "macs/$createdMacId")
-                    if (!File(partial, "disk.img").exists() || phase == Phase.FAILED) {
-                        // Leave partial files removed only if restore never completed.
-                        runCatching { partial.deleteRecursively() }
-                    }
+                    runCatching { partial.deleteRecursively() }
                 }
                 onFinished(false, null)
             }
@@ -315,7 +315,7 @@ class MacInstaller(private val context: Context) {
 
     /** Downloads the boot ROM from Apple's CDN (one ranged request, as tools/fetch_boot_rom.sh does) and checks its SHA-256. */
     private fun fetchBootRom(): File {
-        statusMessage = "Fetching the boot ROM…"
+        statusMessage = "Fetching the boot ROM..."
         val dir = File(context.filesDir, "bootrom").apply { mkdirs() }
         val block = File(dir, "block.part")
         val rom = File(dir, "AVPBooter.vmapple2.bin")
@@ -332,9 +332,7 @@ class MacInstaller(private val context: Context) {
             }
             if (block.length() != BOOT_ROM_LENGTH) throw IllegalStateException("The boot ROM download is incomplete.")
             if (!TrilithCore.extractBootRom(block.path, rom.path)) throw IllegalStateException("Could not unpack the boot ROM.")
-            val sha = java.security.MessageDigest.getInstance("SHA-256").digest(rom.readBytes())
-                .joinToString("") { "%02x".format(it) }
-            if (sha != BOOT_ROM_SHA256) {
+            if (sha256(rom) != BOOT_ROM_SHA256) {
                 rom.delete()
                 throw IllegalStateException("The boot ROM does not match the one the engine expects.")
             }

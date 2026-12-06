@@ -84,11 +84,6 @@ static void tls_init(void) {
     tls_ready = tls_cas > 0;
 }
 
-int trilith_curl_ca_count(void) {
-    pthread_once(&tls_once, tls_init);
-    return tls_cas;
-}
-
 /* ---- A connection: plain or TLS ---- */
 typedef struct {
     int fd, tls;
@@ -149,14 +144,13 @@ static int conn_open(Conn *c, Easy *e, const char *host, const char *port, int t
         uint32_t flags = mbedtls_ssl_get_verify_result(&c->ssl);
         return fail(e, "TLS with %s: %s (verify flags %x)", host, why, flags), -1;
     }
+    c->tls = 2;
     return 0;
 }
 
 static void conn_close(Conn *c) {
-    if (c->tls) {
-        mbedtls_ssl_close_notify(&c->ssl);
-        mbedtls_ssl_free(&c->ssl);
-    }
+    if (c->tls >= 2) mbedtls_ssl_close_notify(&c->ssl);
+    if (c->tls >= 1) mbedtls_ssl_free(&c->ssl);
     if (c->fd >= 0) close(c->fd);
     c->fd = -1, c->tls = 0;
 }
@@ -353,23 +347,43 @@ static CURLcode one(Easy *e, const char *url, int post, char **redirect) {
     char *req = malloc(cap);
     if (!req) goto out;
     int defport = !strcmp(u.port, u.tls ? "443" : "80");
-    size_t n = (size_t)snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s%s%s\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
-                                post ? "POST" : "GET", u.path, u.host, defport ? "" : ":", defport ? "" : u.port);
+    int w = snprintf(req, cap, "%s %s HTTP/1.1\r\nHost: %s%s%s\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
+                     post ? "POST" : "GET", u.path, u.host, defport ? "" : ":", defport ? "" : u.port);
+    if (w < 0 || (size_t)w >= cap) { free(req); fail(e, "request too large"); goto out; }
+    size_t n = (size_t)w;
     int has_ua = 0, has_ct = 0, has_accept = 0;
     for (struct curl_slist *h = e->headers; h; h = h->next) {
         if (!strchr(h->data, ':')) continue; /* "Name;" forms: not used by the restore tools */
         has_ua |= !strncasecmp(h->data, "User-Agent:", 11);
         has_ct |= !strncasecmp(h->data, "Content-Type:", 13);
         has_accept |= !strncasecmp(h->data, "Accept:", 7);
-        n += (size_t)snprintf(req + n, cap - n, "%s\r\n", h->data);
+        w = snprintf(req + n, cap - n, "%s\r\n", h->data);
+        if (w < 0 || (size_t)w >= cap - n) { free(req); fail(e, "request too large"); goto out; }
+        n += (size_t)w;
     }
-    if (!has_ua) n += (size_t)snprintf(req + n, cap - n, "User-Agent: %s\r\n", e->useragent ? e->useragent : "trilith-android");
-    if (!has_accept) n += (size_t)snprintf(req + n, cap - n, "Accept: */*\r\n");
+    if (!has_ua) {
+        w = snprintf(req + n, cap - n, "User-Agent: %s\r\n", e->useragent ? e->useragent : "trilith-android");
+        if (w < 0 || (size_t)w >= cap - n) { free(req); fail(e, "request too large"); goto out; }
+        n += (size_t)w;
+    }
+    if (!has_accept) {
+        w = snprintf(req + n, cap - n, "Accept: */*\r\n");
+        if (w < 0 || (size_t)w >= cap - n) { free(req); fail(e, "request too large"); goto out; }
+        n += (size_t)w;
+    }
     if (post) {
-        if (!has_ct) n += (size_t)snprintf(req + n, cap - n, "Content-Type: application/x-www-form-urlencoded\r\n");
-        n += (size_t)snprintf(req + n, cap - n, "Content-Length: %ld\r\n", body_n);
+        if (!has_ct) {
+            w = snprintf(req + n, cap - n, "Content-Type: application/x-www-form-urlencoded\r\n");
+            if (w < 0 || (size_t)w >= cap - n) { free(req); fail(e, "request too large"); goto out; }
+            n += (size_t)w;
+        }
+        w = snprintf(req + n, cap - n, "Content-Length: %ld\r\n", body_n);
+        if (w < 0 || (size_t)w >= cap - n) { free(req); fail(e, "request too large"); goto out; }
+        n += (size_t)w;
     }
-    n += (size_t)snprintf(req + n, cap - n, "\r\n");
+    w = snprintf(req + n, cap - n, "\r\n");
+    if (w < 0 || (size_t)w >= cap - n) { free(req); fail(e, "request too large"); goto out; }
+    n += (size_t)w;
     int bad = conn_write(c, req, n) || (body_n && conn_write(c, e->postfields, (size_t)body_n));
     free(req);
     if (bad) {
@@ -395,7 +409,7 @@ static CURLcode one(Easy *e, const char *url, int post, char **redirect) {
     int64_t length = -1;
     int chunked = 0;
     for (;;) {
-        int k = conn_line(c, line, sizeof line);
+        int k = conn_line(c, line, sizeof line - 2);
         if (k < 0) {
             fail(e, "%s closed the connection in the headers", u.host);
             goto out;
@@ -409,8 +423,8 @@ static CURLcode one(Easy *e, const char *url, int post, char **redirect) {
             *redirect = resolve(&u, v);
         }
         if (e->header_cb && !redirecting) {
-            strcat(line, "\r\n");
-            e->header_cb(line, 1, strlen(line), e->header_data);
+            memcpy(line + k, "\r\n", 3);
+            e->header_cb(line, 1, (size_t)k + 2, e->header_data);
         }
     }
     if (e->header_cb && !redirecting) e->header_cb("\r\n", 1, 2, e->header_data);

@@ -304,6 +304,7 @@ void pvg_record_destroy(Recorder *m) {
     summary(m);
     fprintf(stderr, "trilith: pvg recorder: %llu execs, %llu swaps, %llu libraries, %llu descriptions\n", (unsigned long long)m->execs,
             (unsigned long long)m->swaps, (unsigned long long)m->libs, (unsigned long long)m->pipes);
+    pthread_mutex_destroy(&m->mu);
     free(m);
 }
 

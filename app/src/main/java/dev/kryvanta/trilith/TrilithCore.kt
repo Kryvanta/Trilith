@@ -1,7 +1,7 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
 package dev.kryvanta.trilith
 
-/** the engine's engine (libtrilith.so, built from the engine/ submodule), through the C API the iOS app uses. */
+/** Trilith engine (libtrilith.so, built from the engine/ submodule), through the C API the iOS app uses. */
 object TrilithCore {
     init {
         System.loadLibrary("trilith")
@@ -13,7 +13,7 @@ object TrilithCore {
     /** A compatibility error if host CPU instructions required by macOS are unavailable. */
     @JvmStatic external fun guestCpuError(): String?
 
-    /** Probes Vulkan 1.3 GPU capability ("OK:<deviceName · Vulkan X.Y>" or "NO:<reason>"). */
+    /** Probes Vulkan 1.3 GPU capability ("OK:<deviceName - Vulkan X.Y>" or "NO:<reason>"). */
     @JvmStatic external fun gpuStatus(): String
 
     /** True when the built-in on-device Metal AIR -> Vulkan SPIR-V compiler (libair2spv.so) is present. */
@@ -58,7 +58,6 @@ object TrilithCore {
     /** Host <-> Guest clipboard bridge (over 10.0.2.4 WebDAV /.trilith/clipboard). */
     @JvmStatic external fun shareSetClipboard(text: String)
     @JvmStatic external fun shareTakeClipboard(): String?
-    @JvmStatic external fun shareAgentSeenSec(): Long
 
     /** Fill [bitmap] directly with the next frame; returns new generation, 0 if unchanged, or -1 (writing [outDims]) if resize needed. */
     @JvmStatic external fun fillFrame(bitmap: android.graphics.Bitmap?, previousGeneration: Long, outDims: IntArray): Long

@@ -5148,7 +5148,7 @@ static void run_vk_probe(void) {
         return;
     }
     vk_probe_ok = 1;
-    snprintf(vk_probe_desc, sizeof vk_probe_desc, "%s · Vulkan %u.%u", props.deviceName,
+    snprintf(vk_probe_desc, sizeof vk_probe_desc, "%s - Vulkan %u.%u", props.deviceName,
              VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
     vkDestroyInstance(inst, NULL);
 }

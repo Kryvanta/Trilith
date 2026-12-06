@@ -271,7 +271,7 @@ static void handle_udp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip,
         handle_dhcp(src_mac, payload, plen);
         return;
     }
-    if (dst_ip == 0xffffffffu || (dst_ip & 0xf0000000u) == 0xe0000000u || dst_ip == 0x0a0002ffu) return;
+    if (dst_ip == 0xffffffffu || (dst_ip & 0xf0000000u) == 0xe0000000u || dst_ip == 0x0a0002ffu || (dst_ip & 0xff000000u) == 0x7f000000u) return;
     int is_dns = dst_ip == IP_DNS && dport == 53;
     if (is_dns && (plen < 12 || (payload[2] & 0x80))) return;
     uint16_t dns_id = is_dns ? rd16(payload) : 0;
@@ -418,8 +418,13 @@ static void handle_tcp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip,
         }
     }
     int64_t now = now_ms();
-    if (flags & 0x04 /* RST */) {
+    if ((flags & 0x04 /* RST */) || (dst_ip & 0xff000000u) == 0x7f000000u) {
         if (slot) tcp_close(slot);
+        if ((dst_ip & 0xff000000u) == 0x7f000000u && (flags & 0x02) && !(flags & 0x10)) {
+            TcpSlot tmp = {.guest_ip = src_ip, .dst_ip = dst_ip, .guest_port = sport, .dst_port = dport};
+            memcpy(tmp.guest_mac, src_mac, 6);
+            send_tcp_seg(&tmp, 0x14 /* RST|ACK */, 0, seq + 1, 0, NULL, 0, 0);
+        }
         return;
     }
     if ((flags & 0x02 /* SYN */) && !(flags & 0x10 /* ACK */)) {

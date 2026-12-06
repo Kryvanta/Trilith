@@ -15,7 +15,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
-        versionName = (project.findProperty("versionName") as String?) ?: "0.2.0"
+        versionName = (project.findProperty("versionName") as String?) ?: "0.2.1"
         // The engine's JIT translates arm64 guest code to arm64 host code: nothing else can run it.
         ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild {
@@ -52,6 +52,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    buildFeatures {
+        aidl = true
+        buildConfig = true
+    }
 }
 
 kotlin {
@@ -59,5 +63,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     testImplementation("junit:junit:4.13.2")
 }

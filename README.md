@@ -21,7 +21,7 @@
 - **Input**: phone touch trackpad and keyboard, or a Bluetooth / USB mouse and keyboard paired with Android.
 - **Networking**: virtual Ethernet using the phone's Android connection (macOS Wi-Fi and Bluetooth radios are not implemented yet).
 - **Shared folder & clipboard**: built-in WebDAV server at `http://10.0.2.4/` with in-app Android file import/export and host/guest clipboard sync.
-- **Thermal & performance**: Eco, Balanced and Performance profiles, background idle CPU pause, and 48 C thermal auto-pause guard.
+- **Thermal & performance**: Eco, Balanced and Performance profiles, background idle CPU pause, 48 C thermal auto-pause guard, and 3-tier `Root -> Shizuku -> Non-Root` privileges (1-tap Phantom Process Killer disable, Doze whitelist, and Root `vm.max_map_count` / `renice` VM boost).
 - **Guided installer**: opens directly on the **macOS** tab when no virtual Mac disk is installed yet, with preset sizing and free-space estimates.
 
 ## Before you install

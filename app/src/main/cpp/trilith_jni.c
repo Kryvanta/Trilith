@@ -3,7 +3,7 @@
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * TrilithCore.selfTest() brings up the parts of the engine's engine that do not need a guest:
+ * TrilithCore.selfTest() brings up the parts of the Trilith engine that do not need a guest:
  * the host timer, the JIT region (a block written and run), and an HvMachine with a CPU
  * and a little RAM. It returns a report for the app's screen and logcat.
  */
@@ -26,7 +26,6 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 #include "cpu_features.h"
 #include "jit_region.h"
@@ -142,7 +141,7 @@ extern int hv_pvg_air2spv_available(void);
 JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_selfTest(JNIEnv *env, jclass cls) {
     (void)cls;
     Report r = {.len = 0};
-    say(&r, 1, "the engine engine for Android, page size %ld KB", sysconf(_SC_PAGESIZE) >> 10);
+    say(&r, 1, "Trilith engine for Android, page size %ld KB", sysconf(_SC_PAGESIZE) >> 10);
     test_timer(&r);
     test_cpu(&r);
     test_jit(&r);
@@ -178,6 +177,8 @@ JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_hasShaderCompil
 #include "pvg_lite.h"
 
 static char input_path[1100];
+static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
 static void *input_thread(void *unused);
 
 /* The engine and the restore tools write to stdout and stderr; an app's go nowhere, so a thread copies
@@ -270,7 +271,8 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
     jstring cpu_error = guest_cpu_error(env);
     if (cpu_error) return cpu_error;
     start_log_pump();
-    const char *dir = (*env)->GetStringUTFChars(env, jdir, NULL);
+    const char *dir = jdir ? (*env)->GetStringUTFChars(env, jdir, NULL) : NULL;
+    if (!dir) return (*env)->NewStringUTF(env, "Missing Mac folder path.");
     char rom[1024], disk[1024], aux[1024], ecid_path[1024], err[256] = "";
     snprintf(rom, sizeof rom, "%s/AVPBooter.vmapple2.bin", dir);
     snprintf(disk, sizeof disk, "%s/disk.img", dir);
@@ -331,7 +333,7 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
         unsetenv("TRILITH_PVG_VULKAN");
     }
     {
-        uint32_t width = 1920, height = 1080;
+        uint32_t width = 1280, height = 720;
         char path[1100];
         snprintf(path, sizeof path, "%s/display-size", dir);
         FILE *file = fopen(path, "r");
@@ -372,13 +374,20 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
     }
     {
         static int input_started;
-        snprintf(input_path, sizeof input_path, "%s/input.txt", dir);
-        FILE *tf = fopen(input_path, "w"); /* empty at each boot: old lines are not done again */
+        char init_path[sizeof input_path];
+        snprintf(init_path, sizeof init_path, "%s/input.txt", dir);
+        FILE *tf = fopen(init_path, "w"); /* empty at each boot: old lines are not done again */
         if (tf) fclose(tf);
-        if (!input_started++) {
+        pthread_mutex_lock(&input_lock);
+        snprintf(input_path, sizeof input_path, "%s", init_path);
+        if (!input_started) {
             pthread_t it;
-            pthread_create(&it, NULL, input_thread, NULL);
+            if (pthread_create(&it, NULL, input_thread, NULL) == 0) {
+                pthread_detach(it);
+                input_started = 1;
+            }
         }
+        pthread_mutex_unlock(&input_lock);
     }
     {
         char shared_dir[1100], share_sock[1100];
@@ -473,11 +482,19 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_install(JNIEnv *
     jstring cpu_error = guest_cpu_error(env);
     if (cpu_error) return cpu_error;
     start_log_pump();
-    const char *rom = (*env)->GetStringUTFChars(env, jrom, NULL);
-    const char *disk = (*env)->GetStringUTFChars(env, jdisk, NULL);
-    const char *aux = (*env)->GetStringUTFChars(env, jaux, NULL);
-    const char *ipsw = (*env)->GetStringUTFChars(env, jipsw, NULL);
-    const char *workdir = (*env)->GetStringUTFChars(env, jworkdir, NULL);
+    const char *rom = jrom ? (*env)->GetStringUTFChars(env, jrom, NULL) : NULL;
+    const char *disk = jdisk ? (*env)->GetStringUTFChars(env, jdisk, NULL) : NULL;
+    const char *aux = jaux ? (*env)->GetStringUTFChars(env, jaux, NULL) : NULL;
+    const char *ipsw = jipsw ? (*env)->GetStringUTFChars(env, jipsw, NULL) : NULL;
+    const char *workdir = jworkdir ? (*env)->GetStringUTFChars(env, jworkdir, NULL) : NULL;
+    if (!rom || !disk || !aux || !ipsw || !workdir) {
+        if (rom) (*env)->ReleaseStringUTFChars(env, jrom, rom);
+        if (disk) (*env)->ReleaseStringUTFChars(env, jdisk, disk);
+        if (aux) (*env)->ReleaseStringUTFChars(env, jaux, aux);
+        if (ipsw) (*env)->ReleaseStringUTFChars(env, jipsw, ipsw);
+        if (workdir) (*env)->ReleaseStringUTFChars(env, jworkdir, workdir);
+        return (*env)->NewStringUTF(env, "Missing installer path arguments.");
+    }
     char ram_file[1024];
     snprintf(ram_file, sizeof ram_file, "%s/install-ram", workdir);
     setenv("HV_WRITE_CACHE", "0", 1);
@@ -555,7 +572,11 @@ static void *input_thread(void *unused) {
     long at = 0;
     for (;;) {
         if (trilith_vm_state() == 4) { usleep(500000); continue; }
-        FILE *f = fopen(input_path, "r");
+        char path[sizeof input_path];
+        pthread_mutex_lock(&input_lock);
+        snprintf(path, sizeof path, "%s", input_path);
+        pthread_mutex_unlock(&input_lock);
+        FILE *f = path[0] ? fopen(path, "r") : NULL;
         char line[512];
         if (!f) { usleep(500000); continue; }
         fseek(f, 0, SEEK_END);
@@ -611,7 +632,6 @@ static void copy_bgra_to_rgba(const uint8_t *px, int w, int h, int src_stride, v
 JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_fillFrame(JNIEnv *env, jclass cls, jobject jbitmap, jlong previous_generation,
                                                                 jintArray jdims) {
     (void)cls;
-    static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
     const uint8_t *px;
     int w, h, stride;
     uint64_t generation = (uint64_t)previous_generation;
@@ -661,8 +681,8 @@ JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_presentSurface(JNI
                 ANativeWindow_release(win);
                 return 0;
             }
+            ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
         }
-        ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
         ANativeWindow_Buffer buf;
         if (ANativeWindow_lock(win, &buf, NULL) == 0) {
             int cw = vw, ch = vh;
@@ -679,19 +699,18 @@ JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_presentSurface(JNI
         return 0;
     }
     if (pr == -1) {
-        static pthread_mutex_t boot_display_lock = PTHREAD_MUTEX_INITIALIZER;
         const uint8_t *px = NULL;
         int w = 0, h = 0, stride = 0;
         uint64_t bgen = (uint64_t)previous_generation;
-        pthread_mutex_lock(&boot_display_lock);
+        pthread_mutex_lock(&display_lock);
         int result = trilith_vm_boot_display_since(&px, &w, &h, &stride, &bgen);
-        pthread_mutex_unlock(&boot_display_lock);
+        pthread_mutex_unlock(&display_lock);
         if (result == 0 && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
             if (ANativeWindow_getWidth(win) != w || ANativeWindow_getHeight(win) != h ||
                 ANativeWindow_getFormat(win) != WINDOW_FORMAT_RGBA_8888) {
                 ANativeWindow_setBuffersGeometry(win, w, h, WINDOW_FORMAT_RGBA_8888);
+                ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
             }
-            ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
             ANativeWindow_Buffer buf;
             if (ANativeWindow_lock(win, &buf, NULL) == 0) {
                 int cw = w < buf.width ? w : buf.width;
@@ -757,9 +776,4 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_shareTakeClipboa
     jstring res = (*env)->NewStringUTF(env, text);
     free(text);
     return res;
-}
-
-JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_shareAgentSeenSec(JNIEnv *env, jclass cls) {
-    (void)env, (void)cls;
-    return (jlong)trilith_share_agent_seen();
 }

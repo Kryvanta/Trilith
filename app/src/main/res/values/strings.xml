@@ -51,12 +51,18 @@
     <string name="action_launch_mac">Launch macOS</string>
     <string name="action_open_display">Open Display</string>
     <string name="action_resume_mac">Resume macOS</string>
-    <string name="action_starting">Starting…</string>
+    <string name="action_starting">Starting...</string>
     <string name="action_install_macos">Install macOS</string>
     <string name="title_installing">Installing</string>
     <string name="status_no_installer">NOT INSTALLED</string>
     <string name="notice_no_installer">No macOS installer yet. Tap to open the macOS tab to download and install.</string>
     <string name="install_delete_after">Delete download after install</string>
-    <string name="session_booting">Starting macOS · %1$s</string>
-    <string name="session_telemetry">%1$s free · %2$d°C</string>
+    <string name="session_booting">Starting macOS - %1$s</string>
+    <string name="session_telemetry">%1$s free - %2$d C</string>
+    <string name="config_privilege_boost">System Privileges &amp; VM Boost</string>
+    <string name="config_privilege_tier">Active tier</string>
+    <string name="privilege_checking">Checking Root / Shizuku...</string>
+    <string name="privilege_desc">Supports Non-Root, Shizuku (UID 2000), and Root (vm.max_map_count + renice boost).</string>
+    <string name="action_grant_shizuku">Grant Shizuku Permission</string>
+    <string name="action_disable_phantom">Disable Phantom Killer &amp; Whitelist</string>
 </resources>

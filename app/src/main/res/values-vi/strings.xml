@@ -51,12 +51,18 @@
     <string name="action_launch_mac">Khởi động macOS</string>
     <string name="action_open_display">Mở màn hình</string>
     <string name="action_resume_mac">Tiếp tục macOS</string>
-    <string name="action_starting">Đang mở…</string>
+    <string name="action_starting">Đang mở...</string>
     <string name="action_install_macos">Cài đặt macOS</string>
     <string name="title_installing">Đang cài đặt</string>
     <string name="status_no_installer">CHƯA CÀI ĐẶT</string>
     <string name="notice_no_installer">Chưa có bộ cài macOS. Chạm để mở tab macOS tải và cài đặt.</string>
     <string name="install_delete_after">Xóa bộ cài sau khi cài xong</string>
-    <string name="session_booting">Đang khởi động macOS · %1$s</string>
-    <string name="session_telemetry">Trống %1$s · %2$d°C</string>
+    <string name="session_booting">Đang khởi động macOS - %1$s</string>
+    <string name="session_telemetry">Trống %1$s - %2$d C</string>
+    <string name="config_privilege_boost">Đặc quyền &amp; Tăng tốc VM</string>
+    <string name="config_privilege_tier">Chế độ</string>
+    <string name="privilege_checking">Đang kiểm tra Root / Shizuku...</string>
+    <string name="privilege_desc">Hỗ trợ Non-Root, Shizuku (UID 2000) và Root (tối ưu vm.max_map_count + renice).</string>
+    <string name="action_grant_shizuku">Cấp quyền Shizuku</string>
+    <string name="action_disable_phantom">Tắt Phantom Killer &amp; Whitelist pin</string>
 </resources>
