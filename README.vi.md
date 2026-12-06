@@ -20,6 +20,8 @@
 - **Đồ họa**: dịch shader Metal sang SPIR-V (`libair2spv.so`) và chạy lệnh đồ họa trên Vulkan.
 - **Điều khiển**: màn hình cảm ứng, bàn phím trên điện thoại hoặc chuột và bàn phím đã ghép với Android.
 - **Kết nối mạng**: Ethernet ảo dùng đường truyền của Android (Wi-Fi và Bluetooth trong macOS chưa được triển khai).
+- **Thư mục chung & clipboard**: máy chủ WebDAV tích hợp tại `http://10.0.2.4/` kèm trình quản lý tệp trên Android và cầu nối clipboard hai chiều.
+- **Nhiệt độ & hiệu năng**: 3 cấu hình Eco, Balanced, Performance, tự tạm dừng khi chạy nền và bảo vệ quá nhiệt ở 48 C.
 - **Trình cài đặt có hướng dẫn**: tự mở thẳng tab **macOS** khi chưa có bộ cài macOS, kèm cấu hình gợi ý và ước tính dung lượng trống.
 
 ## Trước khi cài đặt
@@ -27,7 +29,7 @@
 - **Phần cứng**: điện thoại ARM 64-bit chạy Android 10+ hỗ trợ các tập lệnh CPU ảo cần thiết (Trilith tự kiểm tra khi mở app). Khuyến nghị RAM từ 8 GB trở lên.
 - **Dung lượng**: trống từ 40 GB trở lên (bộ cài IPSW của Apple nặng 13-19 GB kèm đĩa ảo macOS).
 - **Nguồn điện**: cắm sạc trong lúc tải, khôi phục và khởi động lần đầu.
-- **Giới hạn hiện tại**: đồ họa đang ở mức thử nghiệm; chưa hỗ trợ chia sẻ tệp hay đồng bộ clipboard giữa Android và macOS.
+- **Giới hạn hiện tại**: đồ họa đang ở mức thử nghiệm; cần kết nối ổ mạng `http://10.0.2.4/` trong Finder macOS để dùng thư mục chia sẻ.
 
 ## Màn hình ngoài
 

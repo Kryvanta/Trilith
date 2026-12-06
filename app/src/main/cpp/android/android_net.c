@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -31,8 +32,10 @@
 static const uint8_t GW_MAC[6] = {0x52, 0x55, 0x0a, 0x00, 0x02, 0x02};
 static const uint32_t IP_GW = 0x0a000202u;    /* 10.0.2.2 */
 static const uint32_t IP_DNS = 0x0a000203u;   /* 10.0.2.3 */
+static const uint32_t IP_SHARE = 0x0a000204u; /* 10.0.2.4 */
 static const uint32_t IP_GUEST = 0x0a00020fu; /* 10.0.2.15 */
 static const uint32_t IP_MASK = 0xffffff00u;
+static char share_socket[256];
 
 uint64_t hv_net_tx_frames, hv_net_rx_frames;
 static atomic_ullong dns_answered;
@@ -182,7 +185,7 @@ static void handle_arp(const uint8_t *f, uint32_t len) {
     if (rd16(arp) != 1 || rd16(arp + 2) != 0x0800 || arp[4] != 6 || arp[5] != 4) return;
     if (rd16(arp + 6) != 1) return; /* only ARP request */
     uint32_t tpa = rd32(arp + 24);
-    if (tpa != IP_GW && tpa != IP_DNS) return;
+    if (tpa != IP_GW && tpa != IP_DNS && !(share_socket[0] && tpa == IP_SHARE)) return;
     uint8_t rep[42];
     memcpy(rep, f + 6, 6);
     memcpy(rep + 6, GW_MAC, 6);
@@ -198,7 +201,7 @@ static void handle_arp(const uint8_t *f, uint32_t len) {
 
 static void handle_icmp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip, const uint8_t *icmp, uint32_t ilen) {
     if (ilen < 8 || icmp[0] != 8 || icmp[1] != 0) return; /* echo request */
-    if (dst_ip != IP_GW && dst_ip != IP_DNS) return;
+    if (dst_ip != IP_GW && dst_ip != IP_DNS && !(share_socket[0] && dst_ip == IP_SHARE)) return;
     if (14 + 20 + ilen > MAX_FRAME) return;
     uint8_t pkt[MAX_FRAME];
     build_eth_ip(pkt, src_mac, dst_ip, src_ip, 1, (uint16_t)ilen);
@@ -422,10 +425,19 @@ static void handle_tcp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip,
     if ((flags & 0x02 /* SYN */) && !(flags & 0x10 /* ACK */)) {
         if (slot) tcp_close(slot);
         if (!free_slot) return;
-        int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (fd < 0) return;
-        struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(dport), .sin_addr.s_addr = htonl(dst_ip)};
-        int cr = connect(fd, (struct sockaddr *)&sa, sizeof sa);
+        int fd = -1, cr = -1;
+        if (dst_ip == IP_SHARE && dport == 80 && share_socket[0] && strlen(share_socket) < sizeof(((struct sockaddr_un *)0)->sun_path)) {
+            fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            if (fd < 0) return;
+            struct sockaddr_un su = {.sun_family = AF_UNIX};
+            strcpy(su.sun_path, share_socket);
+            cr = connect(fd, (struct sockaddr *)&su, sizeof su);
+        } else {
+            fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+            if (fd < 0) return;
+            struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(dport), .sin_addr.s_addr = htonl(dst_ip)};
+            cr = connect(fd, (struct sockaddr *)&sa, sizeof sa);
+        }
         if (cr < 0 && errno != EINPROGRESS) {
             close(fd);
             TcpSlot tmp = {.guest_ip = src_ip, .dst_ip = dst_ip, .guest_port = sport, .dst_port = dport};
@@ -701,7 +713,13 @@ void hv_net_poll(void) {
     }
 }
 
-void hv_net_set_share_socket(const char *path) { (void)path; }
+void hv_net_set_share_socket(const char *path) {
+    if (!path || !path[0]) {
+        share_socket[0] = 0;
+        return;
+    }
+    snprintf(share_socket, sizeof share_socket, "%s", path);
+}
 
 int hv_net_attach(HvMachine *m, HvVirtioNet *n) {
     if (machine) return -1;

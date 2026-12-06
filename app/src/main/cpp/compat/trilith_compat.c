@@ -161,6 +161,11 @@ int trilith_fcntl(int fd, int cmd, ...) {
 
 /* ---- task_threads: the entries of /proc/self/task ---- */
 #include <dirent.h>
+#include <stdio.h>
+#include <sys/stat.h>
+
+#include "copyfile.h"
+#include "removefile.h"
 
 kern_return_t task_threads(mach_port_t task, thread_act_array_t *list, mach_msg_type_number_t *count) {
     (void)task;
@@ -175,4 +180,132 @@ kern_return_t task_threads(mach_port_t task, thread_act_array_t *list, mach_msg_
     *list = p;
     *count = n;
     return KERN_SUCCESS;
+}
+
+/* ---- removefile(3) and copyfile(3) for engine/host/share.c ---- */
+static int remove_recursive(const char *path, int depth) {
+    if (depth > 64) {
+        errno = ELOOP;
+        return -1;
+    }
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    if (!S_ISDIR(st.st_mode)) return unlink(path);
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    struct dirent *e;
+    int rc = 0;
+    while (rc == 0 && (e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char child[PATH_MAX];
+        int n = snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+        if (n < 0 || (size_t)n >= sizeof child) {
+            errno = ENAMETOOLONG;
+            rc = -1;
+            break;
+        }
+        rc = remove_recursive(child, depth + 1);
+    }
+    closedir(d);
+    if (rc != 0) return -1;
+    return rmdir(path);
+}
+
+int removefile(const char *path, removefile_state_t state, removefile_flags_t flags) {
+    (void)state;
+    if (!path) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (flags & REMOVEFILE_RECURSIVE) return remove_recursive(path, 0);
+    struct stat st;
+    if (lstat(path, &st) != 0) return -1;
+    return S_ISDIR(st.st_mode) ? rmdir(path) : unlink(path);
+}
+
+static int copy_single_file(const char *from, const char *to, const struct stat *st) {
+    int in_fd = open(from, O_RDONLY);
+    if (in_fd < 0) return -1;
+    mode_t mode = st->st_mode & 0777;
+    int out_fd = open(to, O_WRONLY | O_CREAT | O_TRUNC, mode ? mode : 0644);
+    if (out_fd < 0) {
+        close(in_fd);
+        return -1;
+    }
+    char buf[65536];
+    int rc = 0;
+    for (;;) {
+        ssize_t n = read(in_fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            rc = -1;
+            break;
+        }
+        if (n == 0) break;
+        ssize_t off = 0;
+        while (off < n) {
+            ssize_t w = write(out_fd, buf + off, (size_t)(n - off));
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                rc = -1;
+                break;
+            }
+            off += w;
+        }
+        if (rc != 0) break;
+    }
+    if (close(out_fd) != 0) rc = -1;
+    close(in_fd);
+    return rc;
+}
+
+static int copy_recursive(const char *from, const char *to, copyfile_flags_t flags, int depth) {
+    if (depth > 64) {
+        errno = ELOOP;
+        return -1;
+    }
+    struct stat st;
+    if (lstat(from, &st) != 0) return -1;
+    if (S_ISLNK(st.st_mode)) {
+        char target[PATH_MAX];
+        ssize_t len = readlink(from, target, sizeof target - 1);
+        if (len < 0) return -1;
+        target[len] = 0;
+        unlink(to);
+        return symlink(target, to);
+    }
+    if (!S_ISDIR(st.st_mode)) return copy_single_file(from, to, &st);
+    if (!(flags & COPYFILE_RECURSIVE)) {
+        errno = EISDIR;
+        return -1;
+    }
+    mode_t mode = st.st_mode & 0777;
+    if (mkdir(to, mode ? mode : 0755) != 0 && errno != EEXIST) return -1;
+    DIR *d = opendir(from);
+    if (!d) return -1;
+    struct dirent *e;
+    int rc = 0;
+    while (rc == 0 && (e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char src_child[PATH_MAX], dst_child[PATH_MAX];
+        int sn = snprintf(src_child, sizeof src_child, "%s/%s", from, e->d_name);
+        int dn = snprintf(dst_child, sizeof dst_child, "%s/%s", to, e->d_name);
+        if (sn < 0 || (size_t)sn >= sizeof src_child || dn < 0 || (size_t)dn >= sizeof dst_child) {
+            errno = ENAMETOOLONG;
+            rc = -1;
+            break;
+        }
+        rc = copy_recursive(src_child, dst_child, flags, depth + 1);
+    }
+    closedir(d);
+    return rc;
+}
+
+int copyfile(const char *from, const char *to, copyfile_state_t state, copyfile_flags_t flags) {
+    (void)state;
+    if (!from || !to) {
+        errno = EINVAL;
+        return -1;
+    }
+    return copy_recursive(from, to, flags, 0);
 }

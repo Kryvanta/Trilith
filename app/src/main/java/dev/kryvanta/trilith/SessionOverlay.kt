@@ -3,12 +3,14 @@ package dev.kryvanta.trilith
 
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -17,19 +19,11 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 
-/** Trilith session accessories: ModifierRow bar above keyboard, Details sheet, and Stopped card. */
+/** Trilith session accessories: ModifierRow bar above keyboard, Details sheet, Shared Folder dialog, and Stopped card. */
 object SessionOverlay {
-    // The default aerial wallpaper is a 4K HEVC video that macOS decodes in software here,
-    // keeping every guest CPU busy and flooding the host with large video surfaces; a solid
-    // colour picture stops it. System Events asks once for permission to change the desktop.
-    private const val LIGHTEN_CMD =
-        "defaults write com.apple.dock expose-animation-duration -float 0.1;" +
-            "defaults write NSGlobalDomain NSAutomaticWindowAnimationsEnabled -bool false;" +
-            "defaults -currentHost write com.apple.screensaver idleTime -int 0;" +
-            "osascript -e 'tell application \"System Events\" to tell every desktop to set picture to " +
-            "\"/System/Library/Desktop Pictures/Solid Colors/Space Gray.png\"';" +
-            "killall Dock\n"
+    private const val LIGHTEN_CMD = SharedFolder.LIGHTEN_CMD
 
     fun buildModifierRow(ctx: Context, onHideKeyboard: () -> Unit): Pair<LinearLayout, () -> Unit> {
         val bar = LinearLayout(ctx).apply {
@@ -191,6 +185,7 @@ object SessionOverlay {
         uptimeSec: Long,
         externalDisplayName: String?,
         guestDisplaySize: Pair<Int, Int>?,
+        onOpenSharedFolder: () -> Unit,
         onResetControlsHint: () -> Unit
     ) {
         val state = TrilithCore.state()
@@ -255,11 +250,13 @@ object SessionOverlay {
             root.addView(card)
         }
 
+        val sharedCount = SharedFolder.list(SharedFolder.dir(ctx)).size
         val rows = mutableListOf(
             "Status" to phase,
             "CPUs" to "${if (stats.size > 1) stats[1] else config.cpus()} active",
             "Translated blocks" to "${if (stats.isNotEmpty()) stats[0] else 0}",
             "Ethernet (en0)" to "${net[0]} TX · ${net[1]} RX · ${net[2]} DNS",
+            "Shared folder" to "${SharedFolder.WEBDAV_URL} ($sharedCount items)",
             "Display" to "${w}×${h} · ${hz} Hz",
             "Up" to "${uptimeSec} s"
         )
@@ -310,8 +307,26 @@ object SessionOverlay {
         }
 
         addActionCard(
+            "Shared folder (10.0.2.4)",
+            "Import Android files for macOS Finder or save files macOS put in the shared WebDAV drive.",
+            Desk.ACCENT_LIGHT
+        ) {
+            dialog.dismiss()
+            onOpenSharedFolder()
+        }
+
+        addActionCard(
+            "Mount shared folder in macOS",
+            "Focus Terminal on macOS first; mounts http://10.0.2.4/ as a network drive in Finder.",
+            Desk.ACCENT_LIGHT
+        ) {
+            dialog.dismiss()
+            root.postDelayed({ Keys.typeSlowly(SharedFolder.MOUNT_CMD) }, 350L)
+        }
+
+        addActionCard(
             "Paste clipboard into Mac",
-            "Types the current Android clipboard text into macOS (US layout).",
+            "Pushes Android clipboard to the guest bridge and types it into macOS (US layout).",
             Desk.ACCENT_LIGHT
         ) {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -321,6 +336,7 @@ object SessionOverlay {
             if (text.isNullOrEmpty()) {
                 Toast.makeText(ctx, "Clipboard is empty", Toast.LENGTH_SHORT).show()
             } else {
+                TrilithCore.shareSetClipboard(text)
                 Keys.typeSlowly(text)
             }
         }
@@ -348,6 +364,163 @@ object SessionOverlay {
             .setView(scroll)
             .setPositiveButton("Done") { d, _ -> d.dismiss(); onResetControlsHint() }
             .create()
+        dialog.window?.setBackgroundDrawable(Desk.cardBg(ctx, Desk.R_CARD, Desk.PAGE, Desk.HAIRLINE))
+        dialog.show()
+    }
+
+    fun showSharedFolderDialog(
+        ctx: Context,
+        onImport: () -> Unit,
+        onExport: (File) -> Unit,
+        onChanged: () -> Unit = {},
+        onBindRefresh: ((() -> Unit)?) -> Unit = {}
+    ) {
+        val sharedRoot = SharedFolder.dir(ctx)
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Desk.PAGE)
+            setPadding(Desk.dp(ctx, 18f), Desk.dp(ctx, 18f), Desk.dp(ctx, 18f), Desk.dp(ctx, 18f))
+        }
+        root.addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.shared_folder_title)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Desk.TEXT)
+        })
+        val urlBadge = TextView(ctx).apply {
+            text = SharedFolder.WEBDAV_URL
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Desk.ACCENT_LIGHT)
+            background = Desk.roundedRipple(ctx, Desk.R_SMALL, Desk.CARD, Desk.HAIRLINE)
+            setPadding(Desk.dp(ctx, 10f), Desk.dp(ctx, 6f), Desk.dp(ctx, 10f), Desk.dp(ctx, 6f))
+            setOnClickListener {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Trilith WebDAV", SharedFolder.WEBDAV_URL))
+                Toast.makeText(ctx, ctx.getString(R.string.shared_url_copied), Toast.LENGTH_SHORT).show()
+            }
+        }
+        root.addView(urlBadge, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Desk.dp(ctx, 8f) })
+        root.addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.shared_finder_hint)
+            textSize = 12f
+            setTextColor(Desk.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Desk.dp(ctx, 6f) })
+
+        val listContainer = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        fun rebuildList() {
+            listContainer.removeAllViews()
+            val entries = SharedFolder.list(sharedRoot)
+            if (entries.isEmpty()) {
+                listContainer.addView(TextView(ctx).apply {
+                    text = ctx.getString(R.string.shared_folder_empty)
+                    textSize = 13f
+                    setTextColor(Desk.DIM)
+                    background = Desk.cardBg(ctx, Desk.R_SECTION)
+                    setPadding(Desk.dp(ctx, 14f), Desk.dp(ctx, 14f), Desk.dp(ctx, 14f), Desk.dp(ctx, 14f))
+                })
+                return
+            }
+            val card = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = Desk.cardBg(ctx, Desk.R_SECTION)
+            }
+            entries.forEachIndexed { idx, entry ->
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(Desk.dp(ctx, 12f), Desk.dp(ctx, 10f), Desk.dp(ctx, 12f), Desk.dp(ctx, 10f))
+                }
+                val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+                info.addView(TextView(ctx).apply {
+                    text = entry.name
+                    textSize = 14f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Desk.TEXT)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.MIDDLE
+                })
+                info.addView(TextView(ctx).apply {
+                    text = if (entry.isDir) ctx.getString(R.string.shared_folder_dir) else SharedFolder.formatSize(entry.size)
+                    textSize = 12f
+                    setTextColor(Desk.DIM)
+                })
+                row.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+
+                if (!entry.isDir) {
+                    row.addView(TextView(ctx).apply {
+                        text = ctx.getString(R.string.shared_save)
+                        textSize = 12f
+                        typeface = Typeface.DEFAULT_BOLD
+                        setTextColor(Desk.ACCENT_LIGHT)
+                        background = Desk.roundedRipple(ctx, Desk.R_SMALL, Desk.RAISED)
+                        setPadding(Desk.dp(ctx, 10f), Desk.dp(ctx, 6f), Desk.dp(ctx, 10f), Desk.dp(ctx, 6f))
+                        setOnClickListener { onExport(entry.file) }
+                    }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Desk.dp(ctx, 6f) })
+                }
+                row.addView(TextView(ctx).apply {
+                    text = ctx.getString(R.string.shared_delete)
+                    textSize = 12f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Desk.BAD)
+                    background = Desk.roundedRipple(ctx, Desk.R_SMALL, Desk.BAD_BG)
+                    setPadding(Desk.dp(ctx, 10f), Desk.dp(ctx, 6f), Desk.dp(ctx, 10f), Desk.dp(ctx, 6f))
+                    setOnClickListener {
+                        if (SharedFolder.deleteEntry(sharedRoot, entry.file)) {
+                            rebuildList()
+                            onChanged()
+                        }
+                    }
+                })
+                card.addView(row)
+                if (idx < entries.lastIndex) {
+                    card.addView(View(ctx).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
+                }
+            }
+            listContainer.addView(card)
+        }
+
+        val btnRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        btnRow.addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.shared_import_file)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.ON_ACCENT)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
+            setPadding(Desk.dp(ctx, 12f), Desk.dp(ctx, 10f), Desk.dp(ctx, 12f), Desk.dp(ctx, 10f))
+            setOnClickListener { onImport() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+        btnRow.addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.shared_refresh)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.TEXT)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
+            setPadding(Desk.dp(ctx, 14f), Desk.dp(ctx, 10f), Desk.dp(ctx, 14f), Desk.dp(ctx, 10f))
+            setOnClickListener {
+                rebuildList()
+                onChanged()
+            }
+        })
+        root.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = Desk.dp(ctx, 12f)
+            bottomMargin = Desk.dp(ctx, 12f)
+        })
+        rebuildList()
+        root.addView(listContainer)
+
+        val scroll = ScrollView(ctx).apply {
+            setBackgroundColor(Desk.PAGE)
+            addView(root)
+        }
+        val dialog = AlertDialog.Builder(ctx)
+            .setView(scroll)
+            .setPositiveButton("Done") { d, _ -> d.dismiss() }
+            .create()
+        onBindRefresh { rebuildList() }
+        dialog.setOnDismissListener { onBindRefresh(null) }
         dialog.window?.setBackgroundDrawable(Desk.cardBg(ctx, Desk.R_CARD, Desk.PAGE, Desk.HAIRLINE))
         dialog.show()
     }

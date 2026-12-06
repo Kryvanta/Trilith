@@ -20,6 +20,8 @@
 - **Graphics**: Metal-to-SPIR-V shader translation (`libair2spv.so`) and Vulkan replay.
 - **Input**: phone touch trackpad and keyboard, or a Bluetooth / USB mouse and keyboard paired with Android.
 - **Networking**: virtual Ethernet using the phone's Android connection (macOS Wi-Fi and Bluetooth radios are not implemented yet).
+- **Shared folder & clipboard**: built-in WebDAV server at `http://10.0.2.4/` with in-app Android file import/export and host/guest clipboard sync.
+- **Thermal & performance**: Eco, Balanced and Performance profiles, background idle CPU pause, and 48 C thermal auto-pause guard.
 - **Guided installer**: opens directly on the **macOS** tab when no virtual Mac disk is installed yet, with preset sizing and free-space estimates.
 
 ## Before you install
@@ -27,7 +29,7 @@
 - **Hardware**: 64-bit ARM phone on Android 10+ with required virtual CPU instructions (Trilith checks this on launch). 8 GB+ RAM recommended.
 - **Storage**: 40+ GB free space (Apple IPSW downloads are 13-19 GB plus a sparse virtual Mac disk).
 - **Power**: keep the phone charging during restore and long boots.
-- **Known limits**: graphics output is experimental, and file sharing / clipboard sync between Android and macOS are not available yet.
+- **Known limits**: graphics output is experimental; WebDAV file sharing requires mounting `http://10.0.2.4/` in macOS Finder.
 
 ## External display
 

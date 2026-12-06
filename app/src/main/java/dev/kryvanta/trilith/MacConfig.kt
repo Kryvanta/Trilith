@@ -16,6 +16,12 @@ import java.util.Locale
 class MacConfig(private val context: Context, val dir: File) {
     enum class RamSeverity { OK, WARN, CRITICAL }
 
+    enum class PerformanceProfile(val cpus: Int, val width: Int, val height: Int, val hz: Int) {
+        ECO(cpus = 2, width = 1280, height = 720, hz = 24),
+        BALANCED(cpus = 2, width = 1280, height = 800, hz = 30),
+        PERFORMANCE(cpus = 4, width = 1440, height = 900, hz = 60)
+    }
+
     data class RamAssessment(
         val severity: RamSeverity,
         val guestMb: Int,
@@ -86,6 +92,20 @@ class MacConfig(private val context: Context, val dir: File) {
 
     fun setRefreshHz(hz: Int) {
         writeText("refresh-hz", hz.coerceIn(15, 120).toString())
+    }
+
+    fun currentProfile(): PerformanceProfile? {
+        val (w, h) = displaySize()
+        return detectProfile(cpus(), w, h, refreshHz())
+    }
+
+    fun applyProfile(profile: PerformanceProfile) {
+        setCpus(profile.cpus)
+        setDisplaySize(profile.width, profile.height)
+        setRefreshHz(profile.hz)
+        if (profile != PerformanceProfile.PERFORMANCE) {
+            setBackgroundPauseEnabled(context, true)
+        }
     }
 
     fun soundEnabled(): Boolean = !File(dir, "no-sound").exists()
@@ -246,6 +266,18 @@ class MacConfig(private val context: Context, val dir: File) {
 
         fun setBackgroundPauseEnabled(context: Context, enabled: Boolean) {
             prefs(context).edit().putBoolean("pause_in_background", enabled).apply()
+        }
+
+        fun detectProfile(cpus: Int, width: Int, height: Int, hz: Int): PerformanceProfile? =
+            PerformanceProfile.entries.firstOrNull {
+                it.cpus == cpus && it.width == width && it.height == height && it.hz == hz
+            }
+
+        fun thermalGuardEnabled(context: Context): Boolean =
+            prefs(context).getBoolean("thermal_guard_enabled", true)
+
+        fun setThermalGuardEnabled(context: Context, enabled: Boolean) {
+            prefs(context).edit().putBoolean("thermal_guard_enabled", enabled).apply()
         }
 
         fun telemetryHudEnabled(context: Context): Boolean =

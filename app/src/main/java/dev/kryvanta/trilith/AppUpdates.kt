@@ -39,7 +39,7 @@ object AppUpdates {
     const val REPO = "Kryvanta/Trilith"
     private const val PREFS = "updates"
     private const val CRASH_FILE = "last-crash.txt"
-    private val main = Handler(Looper.getMainLooper())
+    private val main by lazy { Handler(Looper.getMainLooper()) }
 
     data class Release(val version: String, val page: String, val apk: String?)
 

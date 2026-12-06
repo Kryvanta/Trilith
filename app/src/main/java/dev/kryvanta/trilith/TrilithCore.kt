@@ -55,6 +55,11 @@ object TrilithCore {
     /** A Linux key code (KEY_A = 30), as the Mac's keyboard. */
     @JvmStatic external fun key(code: Int, down: Boolean)
 
+    /** Host <-> Guest clipboard bridge (over 10.0.2.4 WebDAV /.trilith/clipboard). */
+    @JvmStatic external fun shareSetClipboard(text: String)
+    @JvmStatic external fun shareTakeClipboard(): String?
+    @JvmStatic external fun shareAgentSeenSec(): Long
+
     /** Fill [bitmap] directly with the next frame; returns new generation, 0 if unchanged, or -1 (writing [outDims]) if resize needed. */
     @JvmStatic external fun fillFrame(bitmap: android.graphics.Bitmap?, previousGeneration: Long, outDims: IntArray): Long
 

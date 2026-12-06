@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/types.h>
+#include <sys/vfs.h>
 #include <time.h>
 
 /* fcntl's Darwin-only commands (values outside Linux's range):
@@ -44,10 +45,16 @@ static inline int pthread_cond_timedwait_relative_np(pthread_cond_t *cv, pthread
     return pthread_cond_timedwait(cv, mu, &abs);
 }
 
-/* struct stat's Darwin name for the modification time. */
+/* struct stat's Darwin name for timestamps. */
 #define st_mtimespec st_mtim
 #define st_atimespec st_atim
 #define st_ctimespec st_ctim
+#define st_birthtimespec st_ctim
+
+/* Linux/Android ignores SO_NOSIGPIPE; process-wide SIGPIPE is ignored in JNI startup. */
+#ifndef SO_NOSIGPIPE
+#define SO_NOSIGPIPE 0
+#endif
 
 /* mincore: Darwin also reports pages that were paged out; Linux only says "resident", so a guest page
    Android has moved to zram would look untouched and the snapshot would leave it out. The engine then reads

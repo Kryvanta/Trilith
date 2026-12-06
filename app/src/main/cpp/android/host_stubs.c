@@ -1,5 +1,6 @@
-/* Trilith: host services on Android - low-latency AAudio backend for virtio-snd + sharing stubs.
- * Networking (virtio-net NAT + DNS) lives in android/android_net.c.
+/* Trilith: host services on Android - low-latency AAudio backend for virtio-snd.
+ * Networking (virtio-net NAT + DNS) lives in android/android_net.c;
+ * WebDAV shared folder and clipboard live in engine/host/share.c.
  *
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -14,16 +15,6 @@
 #include <string.h>
 
 #include "audio_mac.h"
-#include "share.h"
-
-/* Sharing (WebDAV) and the clipboard. */
-int hv_share_start(const char *folder, const char *socket_path, const char *agent) {
-    (void)folder, (void)socket_path, (void)agent;
-    return -1;
-}
-void hv_share_set_clipboard(const char *text) { (void)text; }
-char *hv_share_take_clipboard(void) { return NULL; }
-long hv_share_agent_seen(void) { return 0; }
 
 /* ---- Low-latency Android AAudio backend for AppleVirtIOSound (virtio-snd) ---- */
 

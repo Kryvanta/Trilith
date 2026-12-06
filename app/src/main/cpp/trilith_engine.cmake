@@ -25,6 +25,7 @@ set(ENGINE_DEVICES
   ${ENGINE}/devices/virtio_net.c ${ENGINE}/devices/virtio_snd.c ${ENGINE}/devices/virtio_usb.c
   ${ENGINE}/devices/vmapple.c ${ENGINE}/devices/xhci.c)
 set(ENGINE_HOST ${ENGINE}/host/disk.c ${ENGINE}/host/dt_fixup.c ${ENGINE}/host/hvsparse.c ${ENGINE}/host/usb_host.c
+  ${ENGINE}/host/share.c
   ${ENGINE}/host/snapshot.c                    # instant resume (compression.h on zlib, GCD on pthreads)
   ${ENGINE}/native/trilith-vm.c)       # the app's C API to the engine, unchanged from iOS
 # host/vm.c: its crash report reads Darwin's signal context; darwin2linux.pl rewrites a copy for Linux.

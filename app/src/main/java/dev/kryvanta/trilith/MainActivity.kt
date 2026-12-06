@@ -3,9 +3,13 @@ package dev.kryvanta.trilith
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
+import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Outline
@@ -138,6 +142,10 @@ class MainActivity : Activity() {
     private var bootRequested = false
     private var testing = false
     private var diagnostic: String? = null
+    private var pendingExportFile: File? = null
+    private var sharedDialogRefresh: (() -> Unit)? = null
+    private var lastSyncedClipboard: String? = null
+    private var highTempStreak = 0
 
     private var picture: Bitmap? = null
     private val bitmaps = arrayOfNulls<Bitmap>(2)
@@ -593,6 +601,24 @@ class MainActivity : Activity() {
         }
 
         addHeading(getString(R.string.config_virtual_mac))
+        addSegmentedCard(
+            getString(R.string.config_profile),
+            macConfig.currentProfile()?.let { getString(R.string.config_profile_note) }
+                ?: getString(R.string.config_profile_custom),
+            listOf(
+                MacConfig.PerformanceProfile.ECO to getString(R.string.profile_eco),
+                MacConfig.PerformanceProfile.BALANCED to getString(R.string.profile_balanced),
+                MacConfig.PerformanceProfile.PERFORMANCE to getString(R.string.profile_performance)
+            ),
+            { macConfig.currentProfile() },
+            { profile ->
+                if (profile != null) {
+                    macConfig.applyProfile(profile)
+                    buildSettingsContent()
+                    refreshHubUi()
+                }
+            }
+        )
         run {
             val ramCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -806,6 +832,93 @@ class MainActivity : Activity() {
         bgPauseCard.addView(bgPausePill)
         settingsContainer.addView(bgPauseCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
 
+        // Thermal protection toggle card
+        val thermalCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+        }
+        val thermalCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        thermalCol.addView(TextView(this).apply {
+            text = getString(R.string.config_thermal_guard)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Desk.TEXT)
+        })
+        thermalCol.addView(TextView(this).apply {
+            text = getString(R.string.config_thermal_guard_note)
+            textSize = 12f
+            setTextColor(Desk.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(3f) })
+        val thermalPill = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+        }
+        fun syncThermalPill() {
+            val on = MacConfig.thermalGuardEnabled(this)
+            thermalPill.text = getString(if (on) R.string.state_on else R.string.state_off)
+            thermalPill.setTextColor(if (on) Desk.GOOD else Desk.DIM)
+            thermalPill.background = Desk.capsuleBg(this, if (on) Desk.GOOD_BG else Desk.RAISED, 0, 0)
+        }
+        syncThermalPill()
+        thermalCard.setOnClickListener {
+            MacConfig.setThermalGuardEnabled(this, !MacConfig.thermalGuardEnabled(this))
+            syncThermalPill()
+        }
+        thermalCard.addView(thermalCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(10f) })
+        thermalCard.addView(thermalPill)
+        settingsContainer.addView(thermalCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+
+        // Shared folder & clipboard card
+        val sharedRoot = SharedFolder.dir(this)
+        val sharedEntries = SharedFolder.list(sharedRoot)
+        val sharedCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+            setPadding(dp(15f), dp(14f), dp(15f), dp(14f))
+        }
+        sharedCard.addView(TextView(this).apply {
+            text = getString(R.string.shared_folder_title)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Desk.TEXT)
+        })
+        sharedCard.addView(TextView(this).apply {
+            val totalSize = SharedFolder.formatSize(SharedFolder.totalBytes(sharedRoot))
+            text = getString(R.string.config_shared_summary, sharedEntries.size, totalSize, SharedFolder.WEBDAV_URL)
+            textSize = 12f
+            setTextColor(Desk.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f) })
+        val sharedBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sharedBtns.addView(TextView(this).apply {
+            text = getString(R.string.config_shared_manage)
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.ON_ACCENT)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.ACCENT)
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            setOnClickListener { openSharedFolderManager() }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8f) })
+        sharedBtns.addView(TextView(this).apply {
+            text = getString(R.string.config_shared_copy_url)
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.ACCENT_LIGHT)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.RAISED)
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
+            setOnClickListener {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("Trilith WebDAV", SharedFolder.WEBDAV_URL))
+                Toast.makeText(this@MainActivity, getString(R.string.shared_url_copied), Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        sharedCard.addView(sharedBtns, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
+        settingsContainer.addView(sharedCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
+
         // Session telemetry HUD toggle card
         val telemetryCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -881,6 +994,16 @@ class MainActivity : Activity() {
             setOnClickListener { runEngineSelfTest() }
         }
         diagCard.addView(runSelfTest, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10f) })
+        diagCard.addView(TextView(this).apply {
+            text = getString(R.string.config_copy_diagnostics)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.TEXT)
+            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.RAISED)
+            setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+            setOnClickListener { copyDiagnosticsToClipboard() }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
         selfTestText = TextView(this).apply {
             textSize = 12f
             setTextColor(Desk.DIM)
@@ -1767,7 +1890,8 @@ class MainActivity : Activity() {
                     val mode = display.mode
                     "${display.name} · ${mode.physicalWidth}×${mode.physicalHeight}"
                 },
-                if (guestW > 0 && guestH > 0) guestW to guestH else null
+                if (guestW > 0 && guestH > 0) guestW to guestH else null,
+                onOpenSharedFolder = { openSharedFolderManager() }
             ) { updateSessionLayout() }
         }
         addTool(DeskIcons.Kind.POWER, "Shut down", Desk.BAD) {
@@ -2387,11 +2511,160 @@ class MainActivity : Activity() {
                 else -> Desk.DIM
             }
         )
+        if (TrilithCore.state() == 1) {
+            pollGuestClipboard()
+            checkThermalGuard(tempC)
+        }
+    }
+
+    private fun openSharedFolderManager() {
+        SessionOverlay.showSharedFolderDialog(
+            this,
+            onImport = { launchImportDocument() },
+            onExport = { file -> launchExportDocument(file) },
+            onChanged = { if (::settingsContainer.isInitialized) buildSettingsContent() },
+            onBindRefresh = { cb -> sharedDialogRefresh = cb }
+        )
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchImportDocument() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        runCatching { startActivityForResult(intent, REQ_IMPORT_SHARED) }
+            .onFailure { Toast.makeText(this, "File picker unavailable", Toast.LENGTH_SHORT).show() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchExportDocument(file: File) {
+        pendingExportFile = file
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_TITLE, file.name)
+        }
+        runCatching { startActivityForResult(intent, REQ_EXPORT_SHARED) }
+            .onFailure { Toast.makeText(this, "File picker unavailable", Toast.LENGTH_SHORT).show() }
+    }
+
+    @Deprecated("Uses Activity.onActivityResult")
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        when (requestCode) {
+            REQ_IMPORT_SHARED -> Thread {
+                val res = SharedFolder.importUri(applicationContext, uri)
+                ui.post {
+                    res.onSuccess { f ->
+                        Toast.makeText(this, getString(R.string.shared_imported, f.name), Toast.LENGTH_SHORT).show()
+                        sharedDialogRefresh?.invoke()
+                        if (::settingsContainer.isInitialized) buildSettingsContent()
+                    }.onFailure { err ->
+                        Toast.makeText(this, "Import failed: ${err.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+            REQ_EXPORT_SHARED -> {
+                val src = pendingExportFile ?: return
+                pendingExportFile = null
+                Thread {
+                    val res = SharedFolder.exportFile(applicationContext, src, uri)
+                    ui.post {
+                        res.onSuccess {
+                            Toast.makeText(this, getString(R.string.shared_exported, src.name), Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            Toast.makeText(this, "Export failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+    }
+
+    private fun pushHostClipboardToGuest() {
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount == 0) return
+        val text = clip.getItemAt(0).coerceToText(this)?.toString() ?: return
+        if (text.isNotEmpty() && text != lastSyncedClipboard) {
+            lastSyncedClipboard = text
+            TrilithCore.shareSetClipboard(text)
+        }
+    }
+
+    private fun pollGuestClipboard() {
+        val text = runCatching { TrilithCore.shareTakeClipboard() }.getOrNull() ?: return
+        if (text.isNotEmpty() && text != lastSyncedClipboard) {
+            lastSyncedClipboard = text
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText("macOS Clipboard", text))
+            Toast.makeText(this, getString(R.string.clipboard_from_mac), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun checkThermalGuard(tempC: Int) {
+        if (!MacConfig.thermalGuardEnabled(this)) {
+            highTempStreak = 0
+            return
+        }
+        if (tempC >= THERMAL_PAUSE_CELSIUS) {
+            highTempStreak++
+            if (highTempStreak >= 2) {
+                highTempStreak = 0
+                val appCtx = applicationContext
+                Thread {
+                    val err = TrilithCore.pause()
+                    if (err == null && TrilithCore.state() == 4) {
+                        ui.post {
+                            Toast.makeText(appCtx, getString(R.string.thermal_guard_paused, tempC), Toast.LENGTH_LONG).show()
+                            if (visible) {
+                                refreshHubUi()
+                                updateSessionLayout()
+                            }
+                        }
+                    }
+                }.start()
+            }
+        } else {
+            highTempStreak = 0
+        }
+    }
+
+    private fun copyDiagnosticsToClipboard() {
+        val (vkOk, vkDesc) = gpuProbe
+        val ramCheck = macConfig.assessRam()
+        val stats = runCatching { TrilithCore.stats() }.getOrElse { longArrayOf() }
+        val net = runCatching { TrilithCore.netStats() }.getOrElse { longArrayOf() }
+        val sharedCount = SharedFolder.list(SharedFolder.dir(this)).size
+        val report = buildString {
+            appendLine("Trilith: ${AppUpdates.version(this@MainActivity)}")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}), Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine("Memory: ${ramCheck.summary}")
+            appendLine("GPU: ${if (vkOk) vkDesc else "CPU fallback ($vkDesc)"}")
+            appendLine("Shader compiler: ${if (hasShaderCompiler) "on-device" else "cache only"} (${macConfig.shaderCount()} .spv)")
+            appendLine("Selected Mac: ${macConfig.summaryLine()}, ${macConfig.refreshHz()} Hz")
+            appendLine("Shared folder: ${SharedFolder.WEBDAV_URL} ($sharedCount items)")
+            if (stats.size >= 3) appendLine("VM stats: state=${TrilithCore.state()} blocks=${stats[0]} cpus=${stats[1]} el0=${stats[2]}")
+            if (net.size >= 3) appendLine("Net stats: tx=${net[0]} rx=${net[1]} dns=${net[2]}")
+            diagnostic?.let {
+                appendLine()
+                appendLine("Self-test:")
+                appendLine(it.trim())
+            }
+        }
+        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("Trilith Diagnostics", report))
+        Toast.makeText(this, getString(R.string.diagnostics_copied), Toast.LENGTH_SHORT).show()
     }
 
     override fun onResume() {
         super.onResume()
         AppUpdates.checkIfDue(this)
+        if (TrilithCore.state() == 1) pushHostClipboardToGuest()
         if (currentScreen == Screen.SESSION) {
             updateSessionTelemetry()
             ui.removeCallbacks(telemetryPoll)
@@ -2422,5 +2695,8 @@ class MainActivity : Activity() {
 
     companion object {
         const val SENTINEL = " "
+        private const val REQ_IMPORT_SHARED = 4101
+        private const val REQ_EXPORT_SHARED = 4102
+        private const val THERMAL_PAUSE_CELSIUS = 48
     }
 }

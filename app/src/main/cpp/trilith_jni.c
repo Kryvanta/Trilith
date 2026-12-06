@@ -20,6 +20,7 @@
 #include <arm_neon.h>
 #endif
 #include <stdarg.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -209,6 +210,7 @@ static void *log_pump(void *arg) {
 }
 
 static void log_pump_init(void) {
+    signal(SIGPIPE, SIG_IGN);
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IOLBF, 0);
     int p[2];
@@ -377,6 +379,14 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
             pthread_t it;
             pthread_create(&it, NULL, input_thread, NULL);
         }
+    }
+    {
+        char shared_dir[1100], share_sock[1100];
+        snprintf(shared_dir, sizeof shared_dir, "%s/../../shared", dir);
+        snprintf(share_sock, sizeof share_sock, "%s/../../share.sock", dir);
+        mkdir(shared_dir, 0755);
+        trilith_vm_share(shared_dir, share_sock, NULL);
+        __android_log_print(ANDROID_LOG_INFO, TAG, "shared WebDAV folder at %s (10.0.2.4)", shared_dir);
     }
     (*env)->ReleaseStringUTFChars(env, jdir, dir);
     uint64_t ecid = read_ecid(ecid_path);
@@ -728,4 +738,28 @@ JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_mouseButton(JNIEnv 
 JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_key(JNIEnv *env, jclass cls, jint code, jboolean down) {
     (void)env, (void)cls;
     trilith_vm_key((uint16_t)code, down ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_shareSetClipboard(JNIEnv *env, jclass cls, jstring jtext) {
+    (void)cls;
+    if (!jtext) return;
+    const char *text = (*env)->GetStringUTFChars(env, jtext, NULL);
+    if (text) {
+        trilith_share_set_clipboard(text);
+        (*env)->ReleaseStringUTFChars(env, jtext, text);
+    }
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_shareTakeClipboard(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char *text = trilith_share_take_clipboard();
+    if (!text) return NULL;
+    jstring res = (*env)->NewStringUTF(env, text);
+    free(text);
+    return res;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_shareAgentSeenSec(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    return (jlong)trilith_share_agent_seen();
 }
