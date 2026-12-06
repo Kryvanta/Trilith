@@ -1,0 +1,42 @@
+name: Bug report
+description: Something does not work, macOS fails to install or boot, or rendering breaks in Trilith.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, what you saw.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device, SoC and Android version
+      placeholder: "Galaxy Z Flip5 (Snapdragon 8 Gen 2, Android 15)"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Trilith version and macOS version
+      placeholder: "Trilith 0.1.3, macOS Sequoia 15.x"
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Where it happened
+      options:
+        - Download / Install (macOS tab)
+        - Booting macOS
+        - Desktop / Graphics
+        - External display
+        - Input / Controls
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error message or logcat (if any)
+      render: text

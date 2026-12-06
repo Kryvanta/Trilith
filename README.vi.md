@@ -1,14 +1,26 @@
 # Trilith
 
+[![Android 10+ ARM64](https://img.shields.io/badge/Android-10%2B%20ARM64-6366F1?style=flat-square&logo=android&logoColor=white)](#cài-đặt)
+[![Release](https://img.shields.io/github/v/release/Kryvanta/Trilith?style=flat-square)](https://github.com/Kryvanta/Trilith/releases)
+[![License](https://img.shields.io/badge/License-AGPL--3.0-8B5CF6?style=flat-square)](LICENSE)
+
 **Chạy máy ảo Mac trên điện thoại Android.** Trilith khởi động macOS Sequoia bằng bộ dịch JIT ARM64, thiết bị Mac ảo và trình dựng hình Vulkan. Điện thoại có thể làm trackpad và bàn phím, hoặc kết nối với màn hình ngoài tương thích.
 
-[English](README.md) · Phát triển bởi **Kryvanta** · Xem thêm [iDesk](https://github.com/Kryvanta/iDesk) cho iPhone và iPad, và [Olyvexis](https://github.com/Kryvanta/Olyvexis) cho chế độ desktop trên Android.
+[English](README.md) - Phát triển bởi [Kryvanta](https://github.com/Kryvanta) - Xem thêm: [iDesk](https://github.com/Kryvanta/iDesk), [Olyvexis](https://github.com/Kryvanta/Olyvexis), [Mirrovex](https://github.com/Kryvanta/Mirrovex)
 
 > **Thử nghiệm.** Trilith khởi động được vào desktop trên Galaxy Z Flip5. Đăng nhập còn chậm, hình nền và nội dung cửa sổ có lúc hiển thị sai.
 
 | macOS Sequoia trên Android | Cấu hình máy ảo |
 | --- | --- |
 | ![macOS Sequoia chạy trên Android bằng Trilith](docs/screenshots/macos-desktop.jpg) | ![Màn hình cấu hình RAM, CPU và độ phân giải của Trilith](docs/screenshots/config.jpg) |
+
+## Tính năng
+
+- **Máy ảo Mac**: bộ dịch JIT ARM64, MMU phần mềm và thiết bị Mac ảo.
+- **Đồ họa**: dịch shader Metal sang SPIR-V (`libair2spv.so`) và chạy lệnh đồ họa trên Vulkan.
+- **Điều khiển**: màn hình cảm ứng, bàn phím trên điện thoại hoặc chuột và bàn phím đã ghép với Android.
+- **Kết nối mạng**: Ethernet ảo dùng đường truyền của Android (Wi-Fi và Bluetooth trong macOS chưa được triển khai).
+- **Trình cài đặt có hướng dẫn**: tự mở thẳng tab **macOS** khi chưa có bộ cài macOS, kèm cấu hình gợi ý và ước tính dung lượng trống.
 
 ## Trước khi cài đặt
 
@@ -17,37 +29,29 @@
 - **Nguồn điện**: cắm sạc trong lúc tải, khôi phục và khởi động lần đầu.
 - **Giới hạn hiện tại**: đồ họa đang ở mức thử nghiệm; chưa hỗ trợ chia sẻ tệp hay đồng bộ clipboard giữa Android và macOS.
 
-## Tính năng
-
-- **Máy ảo Mac** với bộ dịch JIT ARM64, MMU phần mềm và thiết bị Mac ảo.
-- **Đồ họa** dịch shader Metal sang SPIR-V và chạy lệnh đồ họa trên Vulkan.
-- **Điều khiển** bằng màn hình cảm ứng, bàn phím trên điện thoại hoặc chuột và bàn phím đã ghép với Android.
-- **Kết nối mạng** qua Ethernet ảo dùng đường truyền của Android. Radio Wi-Fi và Bluetooth trong macOS chưa được triển khai.
-
-Trilith hiện chưa hỗ trợ chia sẻ tệp hoặc đồng bộ clipboard giữa Android và máy Mac ảo.
-
 ## Màn hình ngoài
 
-Kết nối màn hình ngoài trước khi khởi động macOS. Trilith dùng chế độ đang hoạt động do Android báo, trong giới hạn 3840×2160, và giữ cấu hình đã lưu cho phiên chỉ dùng điện thoại. Nếu cắm màn hình giữa phiên, khởi động lại máy ảo để đổi độ phân giải.
+Kết nối màn hình ngoài trước khi khởi động macOS. Trilith dùng chế độ đang hoạt động do Android báo, trong giới hạn 3840x2160, và giữ cấu hình đã lưu cho phiên chỉ dùng điện thoại. Nếu cắm màn hình giữa phiên, khởi động lại máy ảo để đổi độ phân giải.
 
-Máy Mac ảo mới mặc định dùng hai lõi CPU để giảm nhiệt khi chạy lâu. Máy đã tạo giữ thiết lập CPU hiện có; có thể đổi trong Settings rồi khởi động lại máy ảo để áp dụng.
+Máy Mac ảo mới mặc định dùng hai lõi CPU để giảm nhiệt khi chạy lâu. Máy đã tạo giữ thiết lập CPU hiện có; có thể đổi trong **Cấu hình** rồi khởi động lại máy ảo để áp dụng.
 
 ## Khôi phục khi cài đặt lỗi
 
-Trước khi khôi phục macOS, kiểm tra dung lượng trống ước tính trên trang Install và cắm sạc điện thoại. Nếu IPSW báo chưa kiểm chứng hoặc bị hỏng, bấm **Delete** rồi tải lại; file đã tải bằng bản cũ không có biên nhận checksum cục bộ cũng cần tải lại. Nếu checksum sai trước khi tạo máy ảo, xóa bản tải và thử lại. Biên nhận SHA-256 cục bộ phát hiện file thay đổi sau khi tải nhưng không tự chứng minh file đến từ Apple.
+Trước khi khôi phục macOS, kiểm tra dung lượng trống ước tính trên tab **macOS** và cắm sạc điện thoại. Nếu IPSW báo chưa kiểm chứng hoặc bị hỏng, bấm **Xóa** rồi tải lại; file đã tải bằng bản cũ không có biên nhận checksum cục bộ cũng cần tải lại. Nếu checksum sai trước khi tạo máy ảo, xóa bản tải và thử lại. Biên nhận SHA-256 cục bộ phát hiện file thay đổi sau khi tải nhưng không tự chứng minh file đến từ Apple.
 
-## Build và cài đặt
+## Cài đặt
 
-Cần JDK 17, Android SDK 35 và NDK `29.0.14206865`. Ứng dụng yêu cầu thiết bị ARM 64-bit chạy Android 10 trở lên. Galaxy Z Flip5 là thiết bị kiểm thử chính.
+Tải `Trilith-<phiên bản>.apk` tại [Releases](https://github.com/Kryvanta/Trilith/releases) và cài trên thiết bị ARM 64-bit chạy Android 10+.
 
-Máy ảo macOS còn cần các tập lệnh ARM mà CPU ảo công bố. Trilith kiểm tra các tập lệnh này trước khi khởi động hoặc tải bộ cài. Máy ảo mới chọn RAM mặc định theo điện thoại, và cảnh báo lúc khởi động tính cả bộ nhớ hiện còn trống.
+Build từ mã nguồn (JDK 17 hoặc 21, Android SDK 35 và NDK `29.0.14206865`):
 
 ```bash
-git clone https://github.com/Kryvanta/Trilith.git
-cd Trilith
+git clone https://github.com/Kryvanta/Trilith.git && cd Trilith
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+Galaxy Z Flip5 là thiết bị kiểm thử chính. Máy ảo macOS còn cần các tập lệnh ARM mà CPU ảo công bố; Trilith kiểm tra các tập lệnh này trước khi khởi động hoặc tải bộ cài. Máy ảo mới chọn RAM mặc định theo điện thoại, và cảnh báo lúc khởi động tính cả bộ nhớ hiện còn trống.
 
 ## Phát triển
 
@@ -58,6 +62,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 | `gpu/` | Trình dịch shader Metal sang SPIR-V (`libair2spv.so`) |
 | `tools/` | Dựng SDK LLVM SPIR-V, tải boot ROM |
 
-Kho mã nguồn không chứa macOS, ROM khởi động hay shader của Apple. Xem [điều khoản phần mềm của Apple](https://www.apple.com/legal/sla/) trước khi sử dụng macOS.
+```bash
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+```
 
-[AGPL-3.0](LICENSE) · © Kryvanta · Trilith không liên quan tới Apple, Google hay nhà phát triển app nào.
+- Kho mã nguồn không chứa macOS, ROM khởi động hay shader của Apple. Xem [điều khoản phần mềm của Apple](https://www.apple.com/legal/sla/) trước khi sử dụng macOS.
+- Đẩy tag `v*` (ví dụ `v0.1.3`) để GitHub Actions tự build và phát hành APK đã ký.
+
+[AGPL-3.0](LICENSE) - Kryvanta - Trilith không liên quan tới Apple, Google hay nhà phát triển app nào.

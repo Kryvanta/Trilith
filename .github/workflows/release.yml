@@ -87,7 +87,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           cat > notes.md <<EOF
-          ## Installation
+          ## Install
 
           Install **Trilith-$VERSION.apk** on a 64-bit ARM phone running Android 10+.
           You supply the macOS image and boot ROM yourself; they are not part of Trilith.
