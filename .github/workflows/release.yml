@@ -19,6 +19,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Work out the version
         id: version
@@ -86,20 +88,46 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          cat > notes.md <<EOF
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            END_REF="$TAG"
+          else
+            END_REF="HEAD"
+          fi
+          PREV_TAG=$(git tag --merged "$END_REF" --sort=-v:refname | grep -E '^v[0-9]' | grep -Fxv "$TAG" | head -n 1 || true)
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="$PREV_TAG..$END_REF"
+            COMPARE_URL="https://github.com/${{ github.repository }}/compare/$PREV_TAG...$TAG"
+          else
+            RANGE="$END_REF"
+            COMPARE_URL="https://github.com/${{ github.repository }}/commits/$TAG"
+          fi
+          CHANGES=$(git log --no-merges --reverse --format='- %s' "$RANGE" | grep -Ev '^- (build: bump |iDesk [0-9]+\.[0-9]+\.[0-9]+$)' || true)
+          if [ -z "$CHANGES" ]; then
+            CHANGES=$(git log --no-merges --reverse --format='- %s' "$RANGE")
+          fi
+          {
+            printf '%s\n' "## What's Changed" "" "$CHANGES" ""
+            cat <<EOF
           ## Install
 
-          Install **Trilith-$VERSION.apk** on a 64-bit ARM phone running Android 10+.
-          You supply the macOS image and boot ROM yourself; they are not part of Trilith.
+          1. Download **Trilith-$VERSION.apk** below and install it on a 64-bit ARM phone running Android 10+.
+          2. Open the **macOS** tab to download and install macOS (40+ GB free storage recommended).
+
+          macOS, Apple's boot ROM, and Apple's shaders are not bundled with Trilith.
 
           ## Cài đặt
 
-          Cài **Trilith-$VERSION.apk** trên điện thoại ARM 64-bit chạy Android 10+.
-          Ảnh macOS và boot ROM do bạn tự chuẩn bị, không đi kèm Trilith.
+          1. Tải **Trilith-$VERSION.apk** bên dưới và cài lên điện thoại ARM 64-bit chạy Android 10+.
+          2. Mở tab **macOS** để tải và cài đặt macOS (khuyến nghị trống từ 40 GB trở lên).
+
+          macOS, boot ROM và shader của Apple không đi kèm Trilith.
+
+          **Full Changelog**: $COMPARE_URL
           EOF
+          } > notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "Trilith-$VERSION.apk" --clobber
           else
             gh release create "$TAG" "Trilith-$VERSION.apk" --title "Trilith $VERSION" \
-              --notes-file notes.md --generate-notes --target "$GITHUB_SHA"
+              --notes-file notes.md --target "$GITHUB_SHA"
           fi
