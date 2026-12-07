@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 #define DISK_IO_CHUNK (128u << 20)
@@ -23,6 +24,7 @@ int hv_disk_open(HvDisk *d, const char *path, uint64_t offset, int readonly) {
     d->offset = offset;
     d->size = (uint64_t)st.st_size - offset;
     d->readonly = readonly;
+    d->no_punch = 0;
     /* HV_WRITE_CACHE=0: writes skip the host's cache (F_NOCACHE), so a long run of them cannot pile up
        gigabytes of dirty pages; reads stay cached, and the kernel keeps the two coherent. Off by default:
        on the Mac bench big writes took 2-3x as long that way (2 GB + sync 4-6 s -> 9-17 s) and everyday
@@ -59,12 +61,42 @@ int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
     return 0;
 }
 
+static int is_all_zero(const uint8_t *buf, size_t len) {
+    size_t i = 0;
+    for (; i + sizeof(uint64_t) <= len; i += sizeof(uint64_t)) {
+        uint64_t w;
+        memcpy(&w, buf + i, sizeof w);
+        if (w != 0) return 0;
+    }
+    for (; i < len; i++) {
+        if (buf[i] != 0) return 0;
+    }
+    return 1;
+}
+
 int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
     if (d->readonly || off > d->size || len > d->size - off) return -1;
     const uint8_t *p = buf;
+    int fd = d->wfd >= 0 ? d->wfd : d->fd;
     while (len) {
         size_t count = len > DISK_IO_CHUNK ? DISK_IO_CHUNK : (size_t)len;
-        ssize_t n = pwrite(d->wfd >= 0 ? d->wfd : d->fd, p, count, (off_t)(d->offset + off));
+#ifdef F_PUNCHHOLE
+        uint64_t file_off = d->offset + off;
+        if (!__atomic_load_n(&d->no_punch, __ATOMIC_RELAXED) && count >= 4096 &&
+            (file_off & 4095u) == 0 && (count & 4095u) == 0 && is_all_zero(p, count)) {
+            struct fpunchhole ph = {.fp_flags = 0, .reserved = 0, .fp_offset = (off_t)file_off, .fp_length = (off_t)count};
+            if (fcntl(fd, F_PUNCHHOLE, &ph) == 0) {
+                p += count;
+                off += (uint64_t)count;
+                len -= (uint64_t)count;
+                continue;
+            }
+            if (errno == EOPNOTSUPP || errno == ENOSYS || errno == ENOTTY) {
+                __atomic_store_n(&d->no_punch, 1, __ATOMIC_RELAXED);
+            }
+        }
+#endif
+        ssize_t n = pwrite(fd, p, count, (off_t)(d->offset + off));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) return -1;
         p += n;

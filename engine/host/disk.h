@@ -12,6 +12,7 @@ typedef struct HvDisk {
     uint64_t offset;
     uint64_t size;   /* bytes visible to the guest */
     int readonly;
+    int no_punch;    /* non-zero if F_PUNCHHOLE is unsupported on this filesystem */
 } HvDisk;
 
 int hv_disk_open(HvDisk *d, const char *path, uint64_t offset, int readonly);

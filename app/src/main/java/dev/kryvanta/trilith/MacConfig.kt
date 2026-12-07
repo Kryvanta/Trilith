@@ -125,10 +125,15 @@ class MacConfig(private val context: Context, val dir: File) {
 
     fun diskUsageText(): String {
         if (!hasDisk) return "Not installed"
-        val bytes = diskFile.length()
-        if (bytes <= 0L) return "0 GB"
-        val gb = bytes / (1024.0 * 1024.0 * 1024.0)
-        return String.format(Locale.US, "%.1f GB", gb)
+        val apparentBytes = diskFile.length()
+        if (apparentBytes <= 0L) return "0 GB"
+        val gbDiv = 1024.0 * 1024.0 * 1024.0
+        val actualBytes = runCatching { android.system.Os.stat(diskFile.path).st_blocks * 512L }.getOrDefault(-1L)
+        return if (actualBytes in 1L until apparentBytes) {
+            String.format(Locale.US, "%.1f / %.0f GB", actualBytes / gbDiv, apparentBytes / gbDiv)
+        } else {
+            String.format(Locale.US, "%.1f GB", apparentBytes / gbDiv)
+        }
     }
 
     fun markUsedNow() {
