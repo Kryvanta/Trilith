@@ -17,11 +17,11 @@
 ## Features
 
 - **Virtual Mac**: ARM64 JIT, software MMU and virtual Mac devices.
-- **Graphics**: Metal-to-SPIR-V shader translation (`libair2spv.so`) and Vulkan replay.
-- **Input**: phone touch trackpad and keyboard, or a Bluetooth / USB mouse and keyboard paired with Android.
+- **Graphics**: Metal-to-SPIR-V shader translation (`libair2spv.so`), Vulkan replay with persistent pipeline caching, and event-driven display/cursor presentation.
+- **Input**: 1 ms virtual USB keyboard + Magic Trackpad 2 touch gestures, or Bluetooth / USB mouse and keyboard paired with Android.
 - **Networking**: virtual Ethernet using the phone's Android connection (macOS Wi-Fi and Bluetooth radios are not implemented yet).
-- **Shared folder & clipboard**: built-in WebDAV server at `http://10.0.2.4/` with in-app Android file import/export and host/guest clipboard sync.
-- **Thermal & performance**: Eco, Balanced and Performance profiles, background idle CPU pause, 48 C thermal auto-pause guard, and 3-tier `Root -> Shizuku -> Non-Root` privileges (1-tap Phantom Process Killer disable, Doze whitelist, and Root `vm.max_map_count` / `renice` VM boost).
+- **Shared folder & clipboard**: built-in WebDAV server at `http://10.0.2.4/` with in-app Android file import/export, 1-tap live clipboard LaunchAgent (`/.trilith/install`), ARM64 app installer (`/.trilith/install-app`), and guest optimization/disk-shrink scripts (`/.trilith/lighten`, `/.trilith/shrink`).
+- **Sparse disk & thermal guard**: automatic zero-block hole punching for virtual disks, Eco/Balanced/Performance profiles, background idle CPU pause, 48 C thermal auto-pause guard, and 3-tier `Root -> Shizuku -> Non-Root` privileges (1-tap Phantom Process Killer disable, Doze whitelist, and Root `vm.max_map_count` / `renice` VM boost).
 - **Guided installer**: opens directly on the **macOS** tab when no virtual Mac disk is installed yet, with preset sizing and free-space estimates.
 
 ## Before you install

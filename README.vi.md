@@ -17,11 +17,11 @@
 ## Tính năng
 
 - **Máy ảo Mac**: bộ dịch JIT ARM64, MMU phần mềm và thiết bị Mac ảo.
-- **Đồ họa**: dịch shader Metal sang SPIR-V (`libair2spv.so`) và chạy lệnh đồ họa trên Vulkan.
-- **Điều khiển**: màn hình cảm ứng, bàn phím trên điện thoại hoặc chuột và bàn phím đã ghép với Android.
+- **Đồ họa**: dịch shader Metal sang SPIR-V (`libair2spv.so`), chạy lệnh đồ họa trên Vulkan có lưu cache pipeline và cập nhật khung hình/con trỏ theo sự kiện.
+- **Điều khiển**: bàn phím USB ảo 1 ms + cử chỉ Magic Trackpad 2 trên màn hình, hoặc chuột và bàn phím Bluetooth / USB đã ghép với Android.
 - **Kết nối mạng**: Ethernet ảo dùng đường truyền của Android (Wi-Fi và Bluetooth trong macOS chưa được triển khai).
-- **Thư mục chung & clipboard**: máy chủ WebDAV tích hợp tại `http://10.0.2.4/` kèm trình quản lý tệp trên Android và cầu nối clipboard hai chiều.
-- **Nhiệt độ & hiệu năng**: 3 cấu hình Eco, Balanced, Performance, tự tạm dừng khi chạy nền, bảo vệ quá nhiệt ở 48 C, và đặc quyền 3 tầng `Root -> Shizuku -> Non-Root` (tắt Phantom Process Killer 1 chạm, whitelist pin và tự tối ưu `vm.max_map_count` / `renice` khi có Root).
+- **Thư mục chung & clipboard**: máy chủ WebDAV tích hợp tại `http://10.0.2.4/` kèm trình quản lý tệp trên Android, LaunchAgent đồng bộ clipboard hai chiều 1 chạm (`/.trilith/install`), bộ cài app ARM64 (`/.trilith/install-app`) và các script tối ưu / thu gọn đĩa ảo (`/.trilith/lighten`, `/.trilith/shrink`).
+- **Đĩa thưa & bảo vệ nhiệt**: tự động thu hồi block toàn số 0 (`F_PUNCHHOLE`) cho đĩa ảo, 3 cấu hình Eco, Balanced, Performance, tự tạm dừng khi chạy nền, bảo vệ quá nhiệt ở 48 C, và đặc quyền 3 tầng `Root -> Shizuku -> Non-Root` (tắt Phantom Process Killer 1 chạm, whitelist pin và tự tối ưu `vm.max_map_count` / `renice` khi có Root).
 - **Trình cài đặt có hướng dẫn**: tự mở thẳng tab **macOS** khi chưa có bộ cài macOS, kèm cấu hình gợi ý và ước tính dung lượng trống.
 
 ## Trước khi cài đặt
