@@ -32,6 +32,8 @@ class Trackpad : View.OnTouchListener {
     private var mouseButtons = 0
     private var wheelX = 0f
     private var wheelY = 0f
+    private var pendingClickButton = -1
+    private var pendingClickRelease: Runnable? = null
     private val ui = Handler(Looper.getMainLooper())
     private val hold = Runnable {
         if (ids.size == 1 && travelled < TAP_DISTANCE) {
@@ -167,14 +169,64 @@ class Trackpad : View.OnTouchListener {
         return true
     }
 
-    fun release() {
+    fun releaseInputs() {
         ui.removeCallbacks(hold)
+        flushPendingClickRelease()
+        if (holding) {
+            holding = false
+            TrilithCore.mouseButton(0, false)
+        }
+        if (mouseButtons != 0) {
+            for (button in 0..2) {
+                if ((mouseButtons and (1 shl button)) != 0) {
+                    TrilithCore.mouseButton(button, false)
+                }
+            }
+            mouseButtons = 0
+        }
+        ids.clear()
+        positions.clear()
+        mouseX = Float.NaN
+        mouseY = Float.NaN
+        Keys.StickyKeys.releaseAll()
+    }
+
+    fun release() {
+        releaseInputs()
+    }
+
+    private fun flushPendingClickRelease() {
+        val pending = pendingClickRelease ?: return
+        ui.removeCallbacks(pending)
+        pendingClickRelease = null
+        val btn = pendingClickButton
+        pendingClickButton = -1
+        if (btn >= 0) {
+            TrilithCore.mouseButton(btn, false)
+            Keys.StickyKeys.releaseAll()
+        }
     }
 
     private fun click(button: Int) {
+        flushPendingClickRelease()
+        if (button == 1) {
+            TrilithCore.mouseButton(button, true)
+            TrilithCore.mouseButton(button, false)
+            Keys.StickyKeys.releaseAll()
+            return
+        }
         TrilithCore.mouseButton(button, true)
-        TrilithCore.mouseButton(button, false)
-        Keys.StickyKeys.releaseAll()
+        pendingClickButton = button
+        val r = Runnable {
+            if (pendingClickButton == button) {
+                pendingClickButton = -1
+                pendingClickRelease = null
+                TrilithCore.mouseButton(button, false)
+                Keys.StickyKeys.releaseAll()
+            }
+        }
+        pendingClickRelease = r
+        ui.postDelayed(r, 12L)
     }
 
     companion object {

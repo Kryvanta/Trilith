@@ -176,7 +176,7 @@ typedef struct {
 typedef struct Variant {
     VkFormat formats[MTLD_MAX_ATTACHMENTS];
     uint32_t count;
-    int lines; /* the topology class: Vulkan fixes it in the pipeline, the exact topology is dynamic */
+    int topo_class; /* 0 triangle, 1 line, 2 point: Vulkan fixes topology class in the pipeline, exact topology is dynamic */
     VkFormat depth_format, stencil_format;
     uint32_t samples;
     uint32_t spec[48]; /* the configuration words it is specialized on (Pipe.spec_words of them), then swap + unnorm flags */
@@ -1704,19 +1704,19 @@ static void save_cache(HvVulkan *v) {
     free(d);
 }
 
-static VkPipeline variant(HvVulkan *v, Pipe *p, const VkFormat *formats, uint32_t count, int lines, const uint32_t *spec, VkFormat dfmt,
-                          VkFormat sfmt, uint32_t samples) {
+static VkPipeline variant(HvVulkan *v, Pipe *p, const VkFormat *formats, uint32_t count, int topo_class, const uint32_t *spec,
+                          VkFormat dfmt, VkFormat sfmt, uint32_t samples) {
     if (samples < 1) samples = 1;
     uint32_t nme = p->spec_words + p->nswap + p->nunnorm;
     if (nme > 48) nme = 48;
     for (Variant *x = p->variants; x; x = x->next)
-        if (x->count == count && x->lines == lines && x->depth_format == dfmt && x->stencil_format == sfmt && x->samples == samples &&
-            !memcmp(x->formats, formats, count * sizeof *formats) &&
+        if (x->count == count && x->topo_class == topo_class && x->depth_format == dfmt && x->stencil_format == sfmt &&
+            x->samples == samples && !memcmp(x->formats, formats, count * sizeof *formats) &&
             !memcmp(x->spec, spec, nme * 4)) return x->pipeline;
     Variant *x = calloc(1, sizeof *x);
     if (!x) return VK_NULL_HANDLE;
     memcpy(x->formats, formats, count * sizeof *formats);
-    x->count = count, x->lines = lines, x->depth_format = dfmt, x->stencil_format = sfmt, x->samples = samples;
+    x->count = count, x->topo_class = topo_class, x->depth_format = dfmt, x->stencil_format = sfmt, x->samples = samples;
     memcpy(x->spec, spec, nme * 4);
     VkSpecializationMapEntry me[48];
     for (uint32_t i = 0; i < p->spec_words && i < nme; i++) me[i] = (VkSpecializationMapEntry){1000 + i, 4 * i, 4};
@@ -1731,7 +1731,9 @@ static VkPipeline variant(HvVulkan *v, Pipe *p, const VkFormat *formats, uint32_
          .pSpecializationInfo = nme ? &spi : NULL}};
     VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
-                                                 .topology = lines ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+                                                 .topology = topo_class == 2 ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+                                                           : topo_class == 1 ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+                                                                             : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
     VkPipelineViewportStateCreateInfo vp = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
     VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
                                                  .polygonMode = VK_POLYGON_MODE_FILL, .cullMode = VK_CULL_MODE_NONE,
@@ -2835,7 +2837,7 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
     /* topology: Metal 0 point, 1 line, 2 line strip, 3 triangle, 4 triangle strip */
     uint32_t prim = args.primitive;
     v->prims[prim < 7 ? prim : 7]++;
-    if (prim == 0 || prim > 4) { v->draws_skipped++, v->skip_why[4]++; return; } /* points: not yet */
+    if (prim > 4) { v->draws_skipped++, v->skip_why[4]++; return; }
     uint32_t spec[48] = {0};
     for (uint32_t i = 0; i < pp->nswap; i++) { /* a BGRA8 write texture goes through an RGBA8 view */
         int local = pp->swap_rb[i] - FRAG_BASE;
@@ -2854,7 +2856,7 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
         if (cb && cb->kind == 1 && cb->map && off + pp->spec_words * 4 <= cb->length) memcpy(spec, (uint8_t *)cb->map + off, pp->spec_words * 4);
         else v->spec_unread++;
     }
-    VkPipeline pl = variant(v, pp, s->formats, s->nformats, prim < 3, spec, s->depth_format, s->stencil_format, s->samples);
+    VkPipeline pl = variant(v, pp, s->formats, s->nformats, prim == 0 ? 2 : (prim < 3 ? 1 : 0), spec, s->depth_format, s->stencil_format, s->samples);
     if (!pl) { v->draws_skipped++, v->skip_why[3]++; return; }
     if (v->trace_left > 0) {
         v->trace_left--;
@@ -3806,11 +3808,30 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
 }
 
 static int pick_vulkan_gpu(VkInstance inst, VkPhysicalDevice *out_phys, uint32_t *out_qfam, VkPhysicalDeviceProperties *out_props) {
-    uint32_t count = 0;
-    if (vkEnumeratePhysicalDevices(inst, &count, NULL) < 0 || !count) return -1;
+    /* Retry on VK_INCOMPLETE if the physical device list changes between count and fetch (adapted from mxhm11cr/WSM). */
     VkPhysicalDevice devs[16];
-    if (count > 16) count = 16;
-    if (vkEnumeratePhysicalDevices(inst, &count, devs) < 0 || !count) return -1;
+    uint32_t count = 0;
+    uint32_t last_count = 0;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        uint32_t qcount = 0;
+        VkResult r = vkEnumeratePhysicalDevices(inst, &qcount, NULL);
+        if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || !qcount) return -1;
+        uint32_t cap = qcount < 16 ? qcount + 1 : 16;
+        uint32_t filled = cap;
+        r = vkEnumeratePhysicalDevices(inst, &filled, devs);
+        if (filled > cap) filled = cap;
+        if (r == VK_SUCCESS) {
+            count = filled;
+            break;
+        }
+        if (r == VK_INCOMPLETE) {
+            if (filled) last_count = filled;
+            continue;
+        }
+        return -1;
+    }
+    if (!count) count = last_count;
+    if (!count) return -1;
     int best_score = -1;
     for (uint32_t i = 0; i < count; i++) {
         VkPhysicalDeviceProperties p;
@@ -3848,7 +3869,7 @@ static int pick_vulkan_gpu(VkInstance inst, VkPhysicalDevice *out_phys, uint32_t
 /* ---- Bringing Vulkan up ---- */
 /* Shaders translated by an older air2spv stay in SPIRV_DIR (lib-*.spv, lib-*.refl) and are used again at the next
    boot: when the translator changes what it makes, they and the pipelines built from them are thrown away. */
-#define TRANSLATOR_VERSION "12 metal-pow zero-over-zero split-fma logical-not"
+#define TRANSLATOR_VERSION "13 metal-air-expanded array-read wg-barrier"
 static void forget_old_translations(HvVulkan *v) {
     char path[700], have[64] = {0};
     snprintf(path, sizeof path, "%s/translator", v->spirv_dir);
@@ -4112,6 +4133,8 @@ static uint8_t display_half[UINT16_MAX + 1u];
 static pthread_once_t display_half_once = PTHREAD_ONCE_INIT;
 static void init_display_half(void);
 
+static void signal_frame_ready(void);
+
 static void capture_scanout(HvVulkan *v, Surf *sf) {
     if (!sf || sf->w < 640 || (sf->bpp != 4 && sf->bpp != 8)) return;
     if (!sf->gpu_owned && !sf->uploaded && !surface_upload(v, sf)) return;
@@ -4302,6 +4325,7 @@ static void capture_scanout(HvVulkan *v, Surf *sf) {
     v->scanout_pending = 1;
     v->direct_pending = 1;
     pthread_mutex_unlock(&v->scanout_lock);
+    signal_frame_ready();
 }
 
 static uint8_t half_byte(uint16_t h) { /* a half in 0..1 to a byte: enough for showing */
@@ -4343,6 +4367,7 @@ static void set_cursor(HvVulkan *v, const uint32_t *args, uint32_t len) {
     v->cursor_dirty = 1;
     v->direct_cursor_dirty = 1;
     pthread_mutex_unlock(&v->scanout_lock);
+    signal_frame_ready();
 }
 
 static _Atomic uint64_t display_generation;
@@ -4433,6 +4458,31 @@ typedef struct {
 static pthread_mutex_t active_vk_lock = PTHREAD_MUTEX_INITIALIZER;
 static HvVulkan *active_vk;
 
+/* Event-driven frame/cursor wakeup for MainActivity's presentation thread (zero mutex overhead when idle). */
+static pthread_once_t frame_wake_once = PTHREAD_ONCE_INIT;
+static pthread_mutex_t frame_wake_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t frame_wake_cv;
+static _Atomic uint64_t frame_wake_seq;
+static _Atomic int frame_wake_waiters;
+
+static void frame_wake_init(void) {
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(&frame_wake_cv, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
+static void signal_frame_ready(void) {
+    atomic_fetch_add_explicit(&frame_wake_seq, 1, memory_order_acq_rel);
+    if (atomic_load_explicit(&frame_wake_waiters, memory_order_acquire) > 0) {
+        pthread_once(&frame_wake_once, frame_wake_init);
+        pthread_mutex_lock(&frame_wake_lock);
+        pthread_cond_broadcast(&frame_wake_cv);
+        pthread_mutex_unlock(&frame_wake_lock);
+    }
+}
+
 HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
     const char *want = getenv("TRILITH_PVG_VULKAN");
     if (want && *want == '1') {
@@ -4482,6 +4532,7 @@ void hv_pvg_metal_destroy(HvPvgMetal *m) {
         pthread_mutex_lock(&active_vk_lock);
         if (active_vk == v) active_vk = NULL;
         pthread_mutex_unlock(&active_vk_lock);
+        signal_frame_ready();
         hv_pvg_metal_quiesce(m);
         drain_in_flight(v);
         if (v->comp_started) {
@@ -4793,6 +4844,7 @@ static void submit_locked(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *c
         pthread_mutex_lock(&v->scanout_lock);
         v->cursor_shown = args[1] & 1;
         pthread_mutex_unlock(&v->scanout_lock);
+        signal_frame_ready();
         hv_pvg_lite_command(lite, cmd, len);
     } else if ((op == 0x25 && n >= 8) || (op == 0x28 && n >= 16)) {
         /* A wrapped slot can still be executing an older batch. Its fence
@@ -5080,11 +5132,78 @@ void hv_pvg_metal_unmap(HvPvgMetal *m, uint32_t mapping) {
     Side *side = (Side *)m;
     if (side && side->kind == 1) queue_gpu_work((GpuWork){.vk = side->vk, .mapping = mapping});
 }
-void hv_pvg_metal_cursor_moved(HvPvgMetal *m) { (void)m; }
+void hv_pvg_metal_cursor_moved(HvPvgMetal *m) {
+    (void)m;
+    signal_frame_ready();
+}
+
+void hv_pvg_vulkan_wake_frame(void) {
+    signal_frame_ready();
+}
+
+int hv_pvg_vulkan_wait_frame(uint64_t previous_generation, int timeout_ms) {
+    if (timeout_ms < 1) timeout_ms = 1;
+    if (timeout_ms > 100) timeout_ms = 100;
+    uint64_t seen = atomic_load_explicit(&frame_wake_seq, memory_order_acquire);
+
+    pthread_mutex_lock(&active_vk_lock);
+    HvVulkan *v = active_vk;
+    if (!v) {
+        pthread_mutex_unlock(&active_vk_lock);
+        return 0;
+    }
+    if (atomic_load(&v->held_mapping)) {
+        struct timespec hts;
+        clock_gettime(CLOCK_MONOTONIC, &hts);
+        uint64_t hnow = (uint64_t)hts.tv_sec * 1000 + (uint64_t)hts.tv_nsec / 1000000;
+        if (hnow - v->held_ms > 500) {
+            pthread_mutex_unlock(&active_vk_lock);
+            return 1;
+        }
+    }
+    pthread_mutex_lock(&v->scanout_lock);
+    const uint8_t *page = hv_pvg_lite_display_page(v->lite);
+    uint32_t at = page && v->cursor && (v->cursor_shown || page[0xe04])
+                      ? __atomic_load_n((const uint32_t *)(page + 0xe00), __ATOMIC_ACQUIRE) : UINT32_MAX;
+    int ready = v->scanout_w && v->scanout_h && v->scanout[v->scanout_index].map &&
+                (v->direct_pending || v->direct_cursor_dirty || at != v->direct_cursor_at ||
+                 !v->direct_generation || (previous_generation && v->direct_generation != previous_generation));
+    pthread_mutex_unlock(&v->scanout_lock);
+    pthread_mutex_unlock(&active_vk_lock);
+    if (ready) return 1;
+
+    pthread_once(&frame_wake_once, frame_wake_init);
+    pthread_mutex_lock(&frame_wake_lock);
+    atomic_fetch_add_explicit(&frame_wake_waiters, 1, memory_order_acq_rel);
+    if (atomic_load_explicit(&frame_wake_seq, memory_order_acquire) == seen) {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_sec += timeout_ms / 1000;
+        ts.tv_nsec += (long)(timeout_ms % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+        int rc = 0;
+        while (atomic_load_explicit(&frame_wake_seq, memory_order_acquire) == seen && rc != ETIMEDOUT) {
+            rc = pthread_cond_timedwait(&frame_wake_cv, &frame_wake_lock, &ts);
+        }
+    }
+    atomic_fetch_sub_explicit(&frame_wake_waiters, 1, memory_order_acq_rel);
+    pthread_mutex_unlock(&frame_wake_lock);
+    return atomic_load_explicit(&frame_wake_seq, memory_order_acquire) != seen ? 1 : 0;
+}
+
 void hv_pvg_metal_set_layer(HvPvgMetal *m, void *layer) { (void)m, (void)layer; }
+
 void hv_pvg_metal_quiesce(HvPvgMetal *m) {
     Side *side = (Side *)m;
-    if (side && side->kind == 1 && gpu_queue) dispatch_sync_f(gpu_queue, NULL, gpu_queue_barrier);
+    if (side && side->kind == 1) {
+        if (gpu_queue) dispatch_sync_f(gpu_queue, NULL, gpu_queue_barrier);
+        pthread_mutex_lock(&side->vk->gpu_lock);
+        if (side->vk->cache && side->vk->pipelines != side->vk->cache_saved_at) save_cache(side->vk);
+        pthread_mutex_unlock(&side->vk->gpu_lock);
+    }
 }
 size_t hv_pvg_metal_display_state(HvPvgMetal *m, void *out, size_t cap) { (void)m, (void)out, (void)cap; return 0; }
 void hv_pvg_metal_set_display_state(HvPvgMetal *m, const void *in, size_t len) { (void)m, (void)in, (void)len; }

@@ -137,6 +137,8 @@ static void probe_machine(Report *r) {
 
 extern int hv_pvg_vulkan_probe(char *out, size_t cap);
 extern int hv_pvg_air2spv_available(void);
+extern int hv_pvg_vulkan_wait_frame(uint64_t previous_generation, int timeout_ms);
+extern void hv_pvg_vulkan_wake_frame(void);
 
 JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_selfTest(JNIEnv *env, jclass cls) {
     (void)cls;
@@ -260,6 +262,11 @@ static void release_ram_config(int fd) {
     pthread_mutex_unlock(&ram_config_lock);
 }
 
+static int prewarm_jit_for_ram(int ram_mb) {
+    if (ram_mb >= 6144 && trilith_ios_jit_prewarm(768u << 20)) return 1;
+    return trilith_ios_jit_prewarm(512u << 20) ? 1 : 0;
+}
+
 /* Boots the Mac in folder dir (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid, as MacInstaller
    keeps them). null when it runs, else why not. */
 JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env, jclass cls, jstring jdir, jint ram_mb,
@@ -380,7 +387,7 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
     (*env)->ReleaseStringUTFChars(env, jdir, dir);
     uint64_t ecid = read_ecid(ecid_path);
     if (!ecid) return (*env)->NewStringUTF(env, "This Mac has no identity (disk.img.ecid).");
-    if (!trilith_ios_jit_prewarm(512u << 20)) return (*env)->NewStringUTF(env, "No JIT region.");
+    if (!prewarm_jit_for_ram(ram_mb)) return (*env)->NewStringUTF(env, "No JIT region.");
     pthread_mutex_lock(&ram_config_lock);
     int ram_fd = configure_guest_ram(ram_file, access(ram_flag, F_OK) ? "trilith-guest-ram" : NULL);
     int rc = trilith_vm_boot(rom, disk, aux, ecid, 0, (uint64_t)ram_mb, cpus, err, sizeof err);
@@ -398,6 +405,7 @@ JNIEXPORT jint JNICALL Java_dev_kryvanta_trilith_TrilithCore_state(JNIEnv *env, 
 JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_stop(JNIEnv *env, jclass cls) {
     (void)env, (void)cls;
     trilith_vm_stop();
+    hv_pvg_vulkan_wake_frame();
 }
 
 JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_pause(JNIEnv *env, jclass cls) {
@@ -405,6 +413,7 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_pause(JNIEnv *en
     char err[256] = "";
     int rc = trilith_vm_pause(err, sizeof err);
     if (rc == 0) {
+        hv_pvg_vulkan_wake_frame();
         __android_log_print(ANDROID_LOG_INFO, TAG, "VM paused (state=%d)", trilith_vm_state());
         return NULL;
     }
@@ -637,6 +646,17 @@ JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_presentSurface(JNI
     }
     ANativeWindow_release(win);
     return 0;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_waitFrame(JNIEnv *env, jclass cls, jlong previous_generation,
+                                                                           jint timeout_ms) {
+    (void)env, (void)cls;
+    return hv_pvg_vulkan_wait_frame((uint64_t)previous_generation, (int)timeout_ms) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_wakeFrame(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    hv_pvg_vulkan_wake_frame();
 }
 
 /* ---- Input: the Mac's Magic Trackpad 2, its mouse buttons and its keyboard (trilith-vm.h) ---- */

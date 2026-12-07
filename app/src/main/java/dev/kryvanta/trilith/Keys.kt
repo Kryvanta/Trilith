@@ -21,6 +21,26 @@ object Keys {
     const val CMD = 125
 
     private val rows = listOf("qwertyuiop" to 16, "asdfghjkl" to 30, "zxcvbnm" to 44)
+    private val heldHardwareKeys = LinkedHashSet<Int>()
+
+    fun keyDown(code: Int) {
+        synchronized(heldHardwareKeys) { heldHardwareKeys.add(code) }
+        TrilithCore.key(code, true)
+    }
+
+    fun keyUp(code: Int) {
+        synchronized(heldHardwareKeys) { heldHardwareKeys.remove(code) }
+        TrilithCore.key(code, false)
+    }
+
+    fun releaseAllHeld() {
+        val snapshot = synchronized(heldHardwareKeys) {
+            if (heldHardwareKeys.isEmpty()) emptyList()
+            else heldHardwareKeys.toList().also { heldHardwareKeys.clear() }
+        }
+        for (code in snapshot) TrilithCore.key(code, false)
+        StickyKeys.releaseAll()
+    }
 
     /** ⌃, ⌥ and ⌘ stay down from a tap until the next key or click. */
     object StickyKeys {
@@ -132,19 +152,18 @@ object Keys {
         StickyKeys.releaseAll()
     }
 
-    /* Each key held long enough for the guest to read it: a press and release in the same instant is lost
-       when the Mac is busy (the same timing as the adb input file in trilith_jni.c). */
+    /* Each key held long enough for the 1 ms USB HID poll to read it cleanly without collapsing transitions. */
     fun typeSlowly(text: String, onDone: (() -> Unit)? = null) {
         Thread {
             try {
                 for (c in text) {
                     val (code, shift) = fromChar(c) ?: continue
-                    if (shift) TrilithCore.key(SHIFT, true).also { Thread.sleep(30) }
+                    if (shift) TrilithCore.key(SHIFT, true).also { Thread.sleep(12L) }
                     TrilithCore.key(code, true)
-                    Thread.sleep(60)
+                    Thread.sleep(22L)
                     TrilithCore.key(code, false)
-                    if (shift) Thread.sleep(30).also { TrilithCore.key(SHIFT, false) }
-                    Thread.sleep(40)
+                    if (shift) Thread.sleep(12L).also { TrilithCore.key(SHIFT, false) }
+                    Thread.sleep(16L)
                 }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()

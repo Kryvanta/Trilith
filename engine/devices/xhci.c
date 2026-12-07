@@ -67,7 +67,7 @@ static const uint8_t kbd_config_desc[34] = {
     9, 2, 34, 0, 1, 1, 0, 0xa0, 50,           /* one interface, remote wakeup, 100 mA */
     9, 4, 0, 0, 1, 3, 1, 1, 0,                /* interface 0: HID, boot, keyboard */
     9, 0x21, 0x11, 0x01, 0, 1, 0x22, sizeof kbd_report_desc, 0, /* HID 1.11, one report descriptor */
-    7, 5, 0x81, 3, 8, 0, 10,                  /* EP1 IN, interrupt, 8 bytes, every 10 ms */
+    7, 5, 0x81, 3, 8, 0, 1,                   /* EP1 IN, interrupt, 8 bytes, every 1 ms */
 };
 
 static const char *const kbd_strings[] = {NULL, "TrilithVM", "TrilithVM USB Keyboard", "1"};

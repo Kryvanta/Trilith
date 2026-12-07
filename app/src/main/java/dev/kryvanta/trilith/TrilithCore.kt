@@ -64,4 +64,10 @@ object TrilithCore {
 
     /** Present the next frame directly into a SurfaceView's Surface; returns new generation or 0 if unchanged. */
     @JvmStatic external fun presentSurface(surface: android.view.Surface, previousGeneration: Long, outDims: IntArray): Long
+
+    /** Block until a newer GPU frame or cursor update is ready, or [timeoutMs] elapses. */
+    @JvmStatic external fun waitFrame(previousGeneration: Long, timeoutMs: Int): Boolean
+
+    /** Wake any thread blocked in [waitFrame] (called on pause, stop, or surface teardown). */
+    @JvmStatic external fun wakeFrame()
 }

@@ -1662,6 +1662,7 @@ class MainActivity : Activity() {
                         surfaceEpoch++
                         frameGeneration = 0L
                     }
+                    TrilithCore.wakeFrame()
                 }
             })
         }
@@ -2263,6 +2264,7 @@ class MainActivity : Activity() {
     override fun onStop() {
         visible = false
         frameHandler.removeCallbacks(framePoll)
+        TrilithCore.wakeFrame()
         ui.removeCallbacks(refresh)
         displays.unregisterDisplayListener(displayListener)
         presentation?.dismiss()
@@ -2270,7 +2272,8 @@ class MainActivity : Activity() {
         screen.visibility = View.VISIBLE
         placeholder.text = "Mac display"
         placeholder.visibility = if (hasFrame) View.GONE else View.VISIBLE
-        Keys.StickyKeys.releaseAll()
+        Keys.releaseAllHeld()
+        if (::trackpad.isInitialized) trackpad.releaseInputs()
         if (!isChangingConfigurations && !installer.isBusy) {
             MacService.onBackground(applicationContext, MacConfig.backgroundPauseEnabled(this))
         }
@@ -2413,6 +2416,8 @@ class MainActivity : Activity() {
         override fun run() {
             val startedAt = android.os.SystemClock.uptimeMillis()
             val running = TrilithCore.state() == 1
+            var presentedThisTick = false
+            var canPresent = false
             if (visible && running && currentScreen == Screen.SESSION && frameInFlight.compareAndSet(false, true)) {
                 val pres = presentation
                 val surf: Surface?
@@ -2424,6 +2429,7 @@ class MainActivity : Activity() {
                     previous = frameGeneration
                 }
                 if (surf != null && surf.isValid) {
+                    canPresent = true
                     val gen = runCatching { TrilithCore.presentSurface(surf, previous, frameDims) }.getOrDefault(0L)
                     val presented = synchronized(surfaceLock) {
                         if (gen > 0L && epoch == surfaceEpoch) {
@@ -2454,6 +2460,7 @@ class MainActivity : Activity() {
                                 }
                             }
                         } else {
+                            presentedThisTick = true
                             frameInFlight.set(false)
                         }
                     } else {
@@ -2461,6 +2468,21 @@ class MainActivity : Activity() {
                     }
                 } else {
                     frameInFlight.set(false)
+                }
+            }
+            if (presentedThisTick && !frameInFlight.get()) {
+                frameHandler.postDelayed(this, 1L)
+                return
+            }
+            if (canPresent && !presentedThisTick && !frameInFlight.get() && frameGeneration != 0L) {
+                val waitStart = android.os.SystemClock.uptimeMillis()
+                val woke = runCatching { TrilithCore.waitFrame(frameGeneration, 33) }.getOrDefault(false)
+                val waitElapsed = android.os.SystemClock.uptimeMillis() - waitStart
+                if (woke || waitElapsed >= 5L) {
+                    if (visible && TrilithCore.state() == 1 && currentScreen == Screen.SESSION) {
+                        frameHandler.post(this)
+                        return
+                    }
                 }
             }
             val delay = when {
@@ -2488,7 +2510,7 @@ class MainActivity : Activity() {
             val code = Keys.fromEvent(e)
             if (code != 0 && (down || e.action == KeyEvent.ACTION_UP)) {
                 if (e.repeatCount == 0) {
-                    TrilithCore.key(code, down)
+                    if (down) Keys.keyDown(code) else Keys.keyUp(code)
                     if (!down) Keys.StickyKeys.releaseAll()
                 }
                 return true
@@ -2649,6 +2671,8 @@ class MainActivity : Activity() {
                 val appCtx = applicationContext
                 MacService.pauseNow(appCtx) { err ->
                     if (err == null && TrilithCore.state() == 4) {
+                        Keys.releaseAllHeld()
+                        if (::trackpad.isInitialized) trackpad.releaseInputs()
                         Toast.makeText(appCtx, getString(R.string.thermal_guard_paused, tempC), Toast.LENGTH_LONG).show()
                         if (visible) {
                             refreshHubUi()
@@ -2713,6 +2737,7 @@ class MainActivity : Activity() {
         ui.removeCallbacks(refresh)
         ui.removeCallbacks(telemetryPoll)
         frameHandler.removeCallbacks(framePoll)
+        TrilithCore.wakeFrame()
         frameThread.quitSafely()
         super.onDestroy()
     }

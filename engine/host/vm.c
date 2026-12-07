@@ -637,8 +637,8 @@ void hv_vm_stop(void) {
 }
 
 /* macOS's virtio mouse driver drops BTN_RIGHT, so the right button is a Control-click, with the right
-   Control. The USB keyboard is read every 10 ms and the click goes over virtio, so Control goes down
-   50 ms before the click and comes up 50 ms after it. The waits run on a serial queue that the pointer's
+   Control. The USB keyboard is polled every 1 ms and the click goes over virtio, so Control goes down
+   12 ms before the click and comes up 12 ms after it. The waits run on a serial queue that the pointer's
    moves and buttons all go through, so they stay in order and the caller (often the main thread) never
    waits. The guest's right Control and left button each have two owners, and stay down while either holds them. */
 #define HID_RIGHT_CONTROL 0xe4
@@ -715,12 +715,12 @@ static void button_now(void *ctx) {
     } else if (button == 1 && down != left_click) {
         if (down) {
             rctrl_hold(&rctrl_click, 1);
-            usleep(50000);
+            usleep(12000);
         }
         left_click = down;
         left_update();
         if (!down) {
-            usleep(50000);
+            usleep(12000);
             rctrl_hold(&rctrl_click, 0);
         }
     } else if (button == 2) {
