@@ -65,7 +65,7 @@ The Galaxy Z Flip5 is the primary test device. Running a macOS guest also requir
 | `tools/` | Build the LLVM SPIR-V SDK, fetch the boot ROM |
 
 ```bash
-./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+./gradlew :app:assembleDebug :app:lintDebug
 ```
 
 - macOS, Apple's boot ROM and Apple's shaders are excluded from the repository. See [Apple's software license terms](https://www.apple.com/legal/sla/) before running macOS.

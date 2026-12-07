@@ -10,10 +10,10 @@ internal object ProcessRunner {
         process.outputStream.close()
         var out = ""
         var err = ""
-        val tOut = thread(name = "$threadPrefix-out") {
+        val tOut = thread(isDaemon = true, name = "$threadPrefix-out") {
             out = runCatching { process.inputStream.bufferedReader().readText() }.getOrDefault("")
         }
-        val tErr = thread(name = "$threadPrefix-err") {
+        val tErr = thread(isDaemon = true, name = "$threadPrefix-err") {
             err = runCatching { process.errorStream.bufferedReader().readText() }.getOrDefault("")
         }
         val finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)

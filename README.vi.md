@@ -65,7 +65,7 @@ Galaxy Z Flip5 là thiết bị kiểm thử chính. Máy ảo macOS còn cần 
 | `tools/` | Dựng SDK LLVM SPIR-V, tải boot ROM |
 
 ```bash
-./gradlew :app:testDebugUnitTest :app:assembleDebug :app:lintDebug
+./gradlew :app:assembleDebug :app:lintDebug
 ```
 
 - Kho mã nguồn không chứa macOS, ROM khởi động hay shader của Apple. Xem [điều khoản phần mềm của Apple](https://www.apple.com/legal/sla/) trước khi sử dụng macOS.

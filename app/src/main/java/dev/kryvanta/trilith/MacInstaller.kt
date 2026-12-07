@@ -47,7 +47,7 @@ internal fun usableIpswPartBytes(part: File, validatorFile: File): Long = runCat
     if (total <= 0L || bytes > total || (bytes == total && !hasZipDirectory(part))) 0L else bytes
 }.getOrDefault(0L)
 
-internal fun matchesIpswResume(
+private fun matchesIpswResume(
     contentRange: String?, startByte: Long, totalBytes: Long, contentLength: Long,
     validator: String, responseValidator: String?
 ): Boolean {
@@ -399,7 +399,7 @@ class MacInstaller(private val context: Context) {
     }
 }
 
-internal fun downloadIpswWithResume(
+private fun downloadIpswWithResume(
     url: String,
     releaseName: String,
     dest: File,
@@ -511,7 +511,7 @@ internal fun downloadIpswWithResume(
                 if (!hasZipDirectory(part)) throw IllegalStateException("The downloaded IPSW is damaged. Delete it and retry.")
                 break
             }
-        } catch (e: Exception) {
+        } catch (e: java.io.IOException) {
             if (attempt >= maxAttempts) throw e
             onStatus("Connection interrupted, resuming (attempt $attempt)…")
             if (retryDelayMs > 0L) Thread.sleep(retryDelayMs)

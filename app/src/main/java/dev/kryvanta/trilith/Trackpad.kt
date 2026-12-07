@@ -51,6 +51,7 @@ class Trackpad : View.OnTouchListener {
     }
 
     override fun onTouch(v: View, e: MotionEvent): Boolean {
+        if (e.pointerCount == 0) return false
         if (e.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return onMouse(e)
         if (!interacted && e.actionMasked == MotionEvent.ACTION_DOWN) {
             interacted = true
@@ -125,7 +126,7 @@ class Trackpad : View.OnTouchListener {
     }
 
     fun onMouse(e: MotionEvent): Boolean {
-        if (e.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) return false
+        if (e.pointerCount == 0 || e.getToolType(0) != MotionEvent.TOOL_TYPE_MOUSE) return false
         when (e.actionMasked) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_EXIT, MotionEvent.ACTION_CANCEL -> {
                 mouseX = Float.NaN
@@ -164,6 +165,10 @@ class Trackpad : View.OnTouchListener {
         }
         mouseButtons = buttons
         return true
+    }
+
+    fun release() {
+        ui.removeCallbacks(hold)
     }
 
     private fun click(button: Int) {

@@ -2647,18 +2647,15 @@ class MainActivity : Activity() {
             if (highTempStreak >= 2) {
                 highTempStreak = 0
                 val appCtx = applicationContext
-                Thread {
-                    val err = TrilithCore.pause()
+                MacService.pauseNow(appCtx) { err ->
                     if (err == null && TrilithCore.state() == 4) {
-                        ui.post {
-                            Toast.makeText(appCtx, getString(R.string.thermal_guard_paused, tempC), Toast.LENGTH_LONG).show()
-                            if (visible) {
-                                refreshHubUi()
-                                updateSessionLayout()
-                            }
+                        Toast.makeText(appCtx, getString(R.string.thermal_guard_paused, tempC), Toast.LENGTH_LONG).show()
+                        if (visible) {
+                            refreshHubUi()
+                            updateSessionLayout()
                         }
                     }
-                }.start()
+                }
             }
         } else {
             highTempStreak = 0
@@ -2712,6 +2709,7 @@ class MainActivity : Activity() {
         TrilithPrivilegeManager.release()
         AppUpdates.onChange = null
         cleanupModifierBar?.invoke()
+        if (::trackpad.isInitialized) trackpad.release()
         ui.removeCallbacks(refresh)
         ui.removeCallbacks(telemetryPoll)
         frameHandler.removeCallbacks(framePoll)

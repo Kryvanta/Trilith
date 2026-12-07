@@ -174,9 +174,14 @@ object TrilithPrivilegeManager {
         var phantomOk = false
         var detail = tier.label
         if (tier != PrivilegeTier.NONE) {
-            val (c1, maxOut, _) = execWithKnownState("device_config get activity_manager max_phantom_processes", rootOk, shizukuOk)
-            val (c2, monOut, _) = execWithKnownState("settings get global settings_enable_monitor_phantom_procs", rootOk, shizukuOk)
-            if (c1 == 0 || c2 == 0) {
+            val probeCmd = "printf '%s\\n%s\\n' " +
+                "\"\$(device_config get activity_manager max_phantom_processes 2>/dev/null)\" " +
+                "\"\$(settings get global settings_enable_monitor_phantom_procs 2>/dev/null)\""
+            val (code, out, _) = execWithKnownState(probeCmd, rootOk, shizukuOk)
+            val lines = out.split('\n')
+            val maxOut = lines.getOrElse(0) { "" }
+            val monOut = lines.getOrElse(1) { "" }
+            if (code == 0 || maxOut.isNotBlank() || monOut.isNotBlank()) {
                 phantomOk = parsePhantomProtected(maxOut, monOut)
                 detail = if (phantomOk) {
                     "Phantom Killer: Off"
@@ -202,7 +207,7 @@ object TrilithPrivilegeManager {
     }
 
     fun applyRootVmBoost(pid: Int): Boolean {
-        if (pid <= 0 || !isRootGranted()) return false
+        if (pid <= 0) return false
         val (code, _, _) = execSu(buildRootVmBoostCommand(pid), PROBE_TIMEOUT_MS)
         return code == 0
     }

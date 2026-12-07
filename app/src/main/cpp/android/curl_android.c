@@ -285,8 +285,18 @@ CURLcode curl_easy_setopt(CURL *c, CURLoption opt, ...) {
     va_list ap;
     va_start(ap, opt);
     switch (opt) {
-    case CURLOPT_URL: free(e->url); e->url = strdup(va_arg(ap, const char *)); break;
-    case CURLOPT_USERAGENT: free(e->useragent); e->useragent = strdup(va_arg(ap, const char *)); break;
+    case CURLOPT_URL: {
+        const char *v = va_arg(ap, const char *);
+        free(e->url);
+        e->url = v ? strdup(v) : NULL;
+        break;
+    }
+    case CURLOPT_USERAGENT: {
+        const char *v = va_arg(ap, const char *);
+        free(e->useragent);
+        e->useragent = v ? strdup(v) : NULL;
+        break;
+    }
     case CURLOPT_POSTFIELDS: e->postfields = va_arg(ap, const void *); e->post = 1; break;
     case CURLOPT_POSTFIELDSIZE: e->postsize = va_arg(ap, long); break;
     case CURLOPT_HTTPGET: e->post = 0; (void)va_arg(ap, long); break;
@@ -440,8 +450,10 @@ static CURLcode one(Easy *e, const char *url, int post, char **redirect) {
     if (chunked) {
         for (;;) {
             if (conn_line(c, line, sizeof line) < 0) { rc = CURLE_COULDNT_CONNECT; break; }
-            int64_t size = strtoll(line, NULL, 16);
-            if (size <= 0) {
+            char *endp = NULL;
+            int64_t size = strtoll(line, &endp, 16);
+            if (endp == line || size < 0) { rc = CURLE_COULDNT_CONNECT; break; }
+            if (size == 0) {
                 while (conn_line(c, line, sizeof line) > 0) {} /* trailers */
                 break;
             }
@@ -453,7 +465,7 @@ static CURLcode one(Easy *e, const char *url, int post, char **redirect) {
                 if (report(e, -1, got)) { rc = CURLE_WRITE_ERROR; break; }
             }
             if (rc != CURLE_OK) break;
-            conn_line(c, line, sizeof line); /* the CRLF after the chunk */
+            if (conn_line(c, line, sizeof line) < 0) { rc = CURLE_COULDNT_CONNECT; break; } /* the CRLF after the chunk */
         }
     } else {
         while (length < 0 || got < length) {
@@ -492,7 +504,7 @@ CURLcode curl_easy_perform(CURL *c) {
             rc = CURLE_COULDNT_CONNECT;
             break;
         }
-        if (e->response_code == 303) post = 0;
+        if (e->response_code != 307 && e->response_code != 308) post = 0;
         url = next;
     }
     return rc;
@@ -501,7 +513,8 @@ CURLcode curl_easy_perform(CURL *c) {
 struct curl_slist *curl_slist_append(struct curl_slist *list, const char *s) {
     struct curl_slist *n = calloc(1, sizeof *n);
     if (!n) return list;
-    n->data = strdup(s);
+    n->data = s ? strdup(s) : NULL;
+    if (s && !n->data) { free(n); return list; }
     if (!list) return n;
     struct curl_slist *p = list;
     while (p->next) p = p->next;

@@ -235,6 +235,12 @@ typedef struct {
     HvPvgLite *lite;
 } CompleteItem;
 
+typedef struct {
+    Obj *pipe_obj;
+    struct { Obj *o; uint64_t off; } buf[31];
+    Obj *tex[128], *samp[16];
+} CState;
+
 typedef struct HvVulkan {
     HvPvgLite *lite;
     VkInstance instance;
@@ -332,7 +338,8 @@ typedef struct HvVulkan {
     uint64_t screen_sync_mapping, screen_sync_gen;
     /* a swapped frame the checks in capture_scanout held back: shown anyway once nothing newer came for a while, or a
        page that stops changing (Setup Assistant after a slide) stays on the frame before it */
-    uint64_t held_mapping, held_ms, held_shown;
+    _Atomic uint64_t held_mapping;
+    uint64_t held_ms, held_shown;
     int forcing_scanout;
     uint64_t exec_summaries, written_back;
     pthread_mutex_t gpu_lock;  /* the GPU side's work (submits) against the frame poll */
@@ -353,6 +360,7 @@ typedef struct HvVulkan {
     uint64_t skip_why[6]; /* no pass, no pipeline, broken pipeline, no variant, points/lines, no index buffer */
     int trace_left;
     uint64_t prims[8], drawn_to[8], objects_replaced, buffer_bytes, surfaces_unmapped, blits, blits_skipped;
+    CState compute_state;
     time_t started, last_log;
 } HvVulkan;
 
@@ -3071,12 +3079,6 @@ static void over_texture(HvVulkan *v, uint32_t task, Obj *o) {
 }
 
 /* ---- Compute encoders (type 1) ---- */
-typedef struct {
-    Obj *pipe_obj;
-    struct { Obj *o; uint64_t off; } buf[31];
-    Obj *tex[128], *samp[16];
-} CState;
-
 /* 200 {threadgroups, threads per group} and 202 {threads, threads per group}, MTLSizes of three u64. */
 static void dispatch(HvVulkan *v, CState *c, uint32_t task, uint32_t tag, const uint8_t *p, uint32_t size) {
     Pipe *pp = c->pipe_obj && c->pipe_obj->kind == 7 ? c->pipe_obj->pipe : NULL;
@@ -3598,13 +3600,13 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
         }
         if (type == 1) { /* compute */
             end_pass(v, &s);
-            static CState c;
-            if (!cont) memset(&c, 0, sizeof c);
+            CState *c = &v->compute_state;
+            if (!cont) memset(c, 0, sizeof *c);
             while (q + 8 <= end) {
                 uint32_t tag, size;
                 memcpy(&tag, q, 4), memcpy(&size, q + 4, 4);
                 if (size < 8 || q + size > end) break;
-                compute(v, &c, task, tag, q + 8, size - 8);
+                compute(v, c, task, tag, q + 8, size - 8);
                 q += size;
             }
             continue;
@@ -3984,8 +3986,9 @@ static int vulkan_init(HvVulkan *v) {
         v->slots[i].cb = cbs[i];
         vkCreateFence(v->dev, &fi, NULL, &v->slots[i].fence);
         vkCreateDescriptorPool(v->dev, &dpi, NULL, &v->slots[i].dpool);
-        make_buffer(v, v->arena_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &v->slots[i].arena, &v->slots[i].arena_memory,
-                    (void **)&v->slots[i].arena_map);
+        if (make_buffer(v, v->arena_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &v->slots[i].arena, &v->slots[i].arena_memory,
+                        (void **)&v->slots[i].arena_map) != 0)
+            return say(v, "out of GPU memory for command arena"), -1;
     }
     if (v->slots[0].arena) {
         VkMemoryRequirements mr;
@@ -4012,7 +4015,9 @@ static int vulkan_init(HvVulkan *v) {
     }
     if (cdata) say(v, "pipeline cache: %zu KB from the last boot", clen >> 10);
     free(cdata);
-    make_buffer(v, 1 << 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &v->dummy_buffer.buffer, &v->dummy_buffer.memory, &v->dummy_buffer.map);
+    if (make_buffer(v, 1 << 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &v->dummy_buffer.buffer, &v->dummy_buffer.memory,
+                    &v->dummy_buffer.map) != 0)
+        return say(v, "out of GPU memory for dummy buffer"), -1;
     memset(v->dummy_buffer.map, 0, 1 << 16);
     VkSamplerCreateInfo sci = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, .magFilter = VK_FILTER_LINEAR, .minFilter = VK_FILTER_LINEAR,
                                .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -4272,10 +4277,11 @@ static void capture_scanout(HvVulkan *v, Surf *sf) {
                              (lost_band || (v->scanout_detail >= min_coverage && detail * 3 < v->scanout_detail)) &&
                              now - v->scanout_ms < (interactive ? 120ull : 750ull)));
     if (hold) {
-        v->held_mapping = sf->mapping, v->held_ms = now;
+        v->held_ms = now;
+        atomic_store(&v->held_mapping, sf->mapping);
         return;
     }
-    v->held_mapping = 0;
+    atomic_store(&v->held_mapping, 0);
     v->scanout_last_mapping = sf->mapping;
     v->scanout_last_gen = sf->gpu_gen;
     /* A caret or progress indicator can change between any pair of sampled
@@ -4459,7 +4465,10 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
     Recorder *r = pvg_record_create(lite);
     if (!r) return NULL;
     Side *s = calloc(1, sizeof *s);
-    if (!s) return NULL;
+    if (!s) {
+        pvg_record_destroy(r);
+        return NULL;
+    }
     s->kind = 2, s->rec = r;
     return (HvPvgMetal *)s;
 }
@@ -4861,51 +4870,10 @@ int hv_pvg_metal_snapshot(HvPvgMetal *m, uint8_t *bgra, uint32_t width, uint32_t
     (void)m, (void)bgra, (void)width, (void)height;
     return -1;
 }
-/* Debugging (SPIRV_DIR/ramgrep, a comma-separated list of words): lines of text in guest RAM with any of them
-   (macOS's kernel log buffer, crash reasons) to SPIRV_DIR/../ramgrep.txt, as the command-line host's HV_RAM_GREP;
-   the trigger file is removed. Run from the app's frame polling, so it works while macOS draws nothing. */
-static void ram_grep(HvVulkan *v) {
-    static time_t last;
-    time_t t = time(NULL);
-    if (t - last < 5) return;
-    last = t;
-    char trig[600], outp[600], words[512] = "";
-    snprintf(trig, sizeof trig, "%s/ramgrep", v->spirv_dir);
-    FILE *tf = fopen(trig, "r");
-    if (!tf) return;
-    if (!fgets(words, sizeof words, tf)) words[0] = 0;
-    fclose(tf);
-    unlink(trig);
-    words[strcspn(words, "\r\n")] = 0;
-    HvVmapple *bd = hv_vm_board();
-    if (!bd || !bd->ram || !words[0]) return;
-    const char *w[16];
-    int nw = 0;
-    for (char *k = strtok(words, ","); k && nw < 16; k = strtok(NULL, ",")) w[nw++] = k;
-    snprintf(outp, sizeof outp, "%s/../ramgrep.txt", v->spirv_dir);
-    FILE *out = fopen(outp, "w");
-    uint64_t hits = 0;
-    for (uint64_t i = 0; out && i < bd->ram_size && hits < 20000;) {
-        uint64_t j = i;
-        while (j < bd->ram_size && j - i < 1024 && bd->ram[j] >= 32 && bd->ram[j] < 127) j++;
-        if (j - i >= 12)
-            for (int k = 0; k < nw; k++)
-                if (memmem(bd->ram + i, j - i, w[k], strlen(w[k]))) {
-                    fprintf(out, "%llx: %.*s\n", (unsigned long long)(0x70000000ull + i), (int)(j - i), bd->ram + i);
-                    hits++;
-                    break;
-                }
-        i = j + 1;
-    }
-    if (out) fclose(out);
-    say(v, "RAM grep: %llu lines to %s", (unsigned long long)hits, outp);
-}
-
 int hv_pvg_metal_frame(HvPvgMetal *m, const uint8_t **pixels, uint32_t *width, uint32_t *height, uint64_t *generation) {
     Side *s = (Side *)m;
     if (!s || s->kind != 1) return -1;
     HvVulkan *v = s->vk;
-    ram_grep(v);
     /* The renderer writes the inactive buffer. It only needs this lock when
        publishing an index, so presenting the last completed swap stays independent of GPU work. */
     pthread_mutex_lock(&v->scanout_lock);
@@ -4953,21 +4921,23 @@ int hv_pvg_vulkan_present_rgba(uint8_t *dst, int dst_stride, int dst_w, int dst_
         pthread_mutex_unlock(&active_vk_lock);
         return -1;
     }
-    ram_grep(v);
-    if (v->held_mapping) { /* the last swap was held back and nothing came after it: show it */
-        struct timespec hts;
-        clock_gettime(CLOCK_MONOTONIC, &hts);
-        uint64_t hnow = (uint64_t)hts.tv_sec * 1000 + (uint64_t)hts.tv_nsec / 1000000;
-        if (hnow - v->held_ms > 500 && pthread_mutex_trylock(&v->gpu_lock) == 0) {
-            Surf *held = NULL;
-            for (Surf *o = v->surfaces; o && v->held_mapping; o = o->next)
-                if (o->mapping == v->held_mapping && o->image && !o->unmapped) held = o;
-            v->held_mapping = 0;
-            if (held) {
-                v->forcing_scanout = 1;
-                capture_scanout(v, held);
-                v->forcing_scanout = 0;
-                if (v->held_shown++ < 20) say(v, "held frame of surface %llu shown late", (unsigned long long)held->mapping);
+    if (atomic_load(&v->held_mapping)) { /* the last swap was held back and nothing came after it: show it */
+        if (pthread_mutex_trylock(&v->gpu_lock) == 0) {
+            uint64_t hm = atomic_load(&v->held_mapping);
+            struct timespec hts;
+            clock_gettime(CLOCK_MONOTONIC, &hts);
+            uint64_t hnow = (uint64_t)hts.tv_sec * 1000 + (uint64_t)hts.tv_nsec / 1000000;
+            if (hm && hnow - v->held_ms > 500) {
+                Surf *held = NULL;
+                for (Surf *o = v->surfaces; o; o = o->next)
+                    if (o->mapping == hm && o->image && !o->unmapped) { held = o; break; }
+                atomic_store(&v->held_mapping, 0);
+                if (held) {
+                    v->forcing_scanout = 1;
+                    capture_scanout(v, held);
+                    v->forcing_scanout = 0;
+                    if (v->held_shown++ < 20) say(v, "held frame of surface %llu shown late", (unsigned long long)held->mapping);
+                }
             }
             pthread_mutex_unlock(&v->gpu_lock);
         }

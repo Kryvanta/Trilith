@@ -127,7 +127,9 @@ int trilith_vm_saved_ok(const char *path, const char *ident, uint64_t *bytes, in
 
 int trilith_vm_pause(char *err, size_t errlen) {
     if (state == 4) return 0;
-    if (!lock_running()) {
+    pthread_rwlock_wrlock(&api_lock);
+    if (state != 1) {
+        pthread_rwlock_unlock(&api_lock);
         snprintf(err, errlen, "No Mac is running.");
         return -1;
     }
@@ -317,7 +319,11 @@ void trilith_vm_stop(void) {
         pthread_rwlock_unlock(&api_lock);
         return;
     }
-    if (!lock_running()) return;
+    pthread_rwlock_wrlock(&api_lock);
+    if (state != 1) {
+        pthread_rwlock_unlock(&api_lock);
+        return;
+    }
     hv_vm_stop();
     state = 3;
     pthread_rwlock_unlock(&api_lock);
@@ -341,12 +347,6 @@ uint64_t trilith_vm_dns(int which) {
     return which >= 0 && which < 3 ? n[which] : 0;
 }
 
-int trilith_vm_knob(const char *name, int value) {
-    if (!lock_running()) return 0;
-    int result = hv_knob_set(hv_vm_machine(), name, value);
-    pthread_rwlock_unlock(&api_lock);
-    return result;
-}
 uint64_t trilith_vm_blocks(void) {
     pthread_rwlock_rdlock(&api_lock);
     uint64_t result = state == 1 ? hv_vm_machine()->stats.blocks : stopped_blocks;

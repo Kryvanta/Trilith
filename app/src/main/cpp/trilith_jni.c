@@ -56,7 +56,7 @@ static void say(Report *r, int ok, const char *fmt, ...) {
     if (n > 0 && r->len + (size_t)n < sizeof r->buf) r->len += (size_t)n;
 }
 
-static void test_timer(Report *r) {
+static void probe_timer(Report *r) {
     uint64_t a = hv_counter();
     usleep(10000);
     uint64_t b = hv_counter();
@@ -67,7 +67,7 @@ static void test_timer(Report *r) {
         trilith_commpage_type == 1 ? "inline (CNTVCT_EL0)" : trilith_commpage_type == 0 ? "through the helper (rescaled)" : "would crash (not mapped)");
 }
 
-static void test_cpu(Report *r) {
+static void probe_cpu(Report *r) {
     char missing[512];
     int n = trilith_cpu_missing(missing, sizeof missing);
     if (n) say(r, 0, "CPU lacks %d of the %d features the engine promises macOS: %s", n, trilith_cpu_checked(), missing);
@@ -90,7 +90,7 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_guestCpuError(JN
     return guest_cpu_error(env);
 }
 
-static void test_jit(Report *r) {
+static void probe_jit(Report *r) {
     HvJitRegion region;
     if (hv_jit_region_open(&region, 1 << 20) != 0) {
         say(r, 0, "JIT region: no executable memory");
@@ -106,7 +106,7 @@ static void test_jit(Report *r) {
     hv_jit_region_close(&region);
 }
 
-static void test_machine(Report *r) {
+static void probe_machine(Report *r) {
     HvMachine *m = calloc(1, sizeof *m);
     HvCpu *cpu = calloc(1, sizeof *cpu);
     if (!m || !cpu) {
@@ -142,10 +142,10 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_selfTest(JNIEnv 
     (void)cls;
     Report r = {.len = 0};
     say(&r, 1, "Trilith engine for Android, page size %ld KB", sysconf(_SC_PAGESIZE) >> 10);
-    test_timer(&r);
-    test_cpu(&r);
-    test_jit(&r);
-    test_machine(&r);
+    probe_timer(&r);
+    probe_cpu(&r);
+    probe_jit(&r);
+    probe_machine(&r);
     char gpu[192] = "";
     int gpu_ok = hv_pvg_vulkan_probe(gpu, sizeof gpu);
     say(&r, gpu_ok, "Vulkan 1.3 GPU: %s", gpu[0] ? gpu : (gpu_ok ? "available" : "not available"));
@@ -176,10 +176,7 @@ JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_hasShaderCompil
 #include "trilith-vm.h"
 #include "pvg_lite.h"
 
-static char input_path[1100];
-static pthread_mutex_t input_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
-static void *input_thread(void *unused);
 
 /* The engine and the restore tools write to stdout and stderr; an app's go nowhere, so a thread copies
    them to logcat ("Trilith"), a line at a time. */
@@ -373,23 +370,6 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
         }
     }
     {
-        static int input_started;
-        char init_path[sizeof input_path];
-        snprintf(init_path, sizeof init_path, "%s/input.txt", dir);
-        FILE *tf = fopen(init_path, "w"); /* empty at each boot: old lines are not done again */
-        if (tf) fclose(tf);
-        pthread_mutex_lock(&input_lock);
-        snprintf(input_path, sizeof input_path, "%s", init_path);
-        if (!input_started) {
-            pthread_t it;
-            if (pthread_create(&it, NULL, input_thread, NULL) == 0) {
-                pthread_detach(it);
-                input_started = 1;
-            }
-        }
-        pthread_mutex_unlock(&input_lock);
-    }
-    {
         char shared_dir[1100], share_sock[1100];
         snprintf(shared_dir, sizeof shared_dir, "%s/../../shared", dir);
         snprintf(share_sock, sizeof share_sock, "%s/../../share.sock", dir);
@@ -505,6 +485,7 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_install(JNIEnv *
         pthread_mutex_lock(&ram_config_lock);
         int ram_fd = configure_guest_ram(ram_file, "trilith-install-ram");
         rc = trilith_vm_install(rom, disk, aux, (uint64_t)ecid, ipsw, workdir, (uint64_t)ram_mb, cpus, err, sizeof err);
+        unsetenv("HV_WRITE_CACHE");
         release_ram_config(ram_fd);
     }
     (*env)->ReleaseStringUTFChars(env, jrom, rom);
@@ -526,81 +507,6 @@ JNIEXPORT jdouble JNICALL Java_dev_kryvanta_trilith_TrilithCore_installProgress(
     return trilith_install_progress();
 }
 
-
-/* Driving the Mac from adb (testing): a file "input.txt" beside the disk image is followed line by line, as the
-   command-line host's HV_INPUT_FILE: "move X Y", "click X Y" (screen pixels, the pointer is walked there),
-   "key CODE" (a Linux key code, pressed and let go), "type WORDS", "wait SECONDS". */
-static void input_key(int code, int shift) {
-    if (shift) trilith_vm_key(42, 1), usleep(30000);
-    trilith_vm_key((uint16_t)code, 1), usleep(60000), trilith_vm_key((uint16_t)code, 0);
-    if (shift) usleep(30000), trilith_vm_key(42, 0);
-    usleep(60000);
-}
-static void input_type(const char *t) {
-    static const char row1[] = "qwertyuiop", row2[] = "asdfghjkl", row3[] = "zxcvbnm", nums[] = "1234567890", shifted[] = "!@#$%^&*()";
-    static const struct { char c; uint8_t code, shift; } extra[] = {
-        {' ', 57, 0}, {'.', 52, 0}, {'-', 12, 0}, {'/', 53, 0}, {',', 51, 0}, {';', 39, 0}, {'\'', 40, 0}, {'=', 13, 0}, {'[', 26, 0},
-        {']', 27, 0}, {'\\', 43, 0}, {'`', 41, 0}, {'_', 12, 1}, {'+', 13, 1}, {':', 39, 1}, {'"', 40, 1}, {'|', 43, 1}, {'<', 51, 1},
-        {'>', 52, 1}, {'?', 53, 1}, {'~', 41, 1}, {'{', 26, 1}, {'}', 27, 1}, {'@', 3, 1}};
-    for (; *t; t++) {
-        int c = *t, up = c >= 'A' && c <= 'Z', code = 0;
-        if (up) c += 32;
-        const char *f;
-        if ((f = strchr(row1, c))) code = 16 + (int)(f - row1);
-        else if ((f = strchr(row2, c))) code = 30 + (int)(f - row2);
-        else if ((f = strchr(row3, c))) code = 44 + (int)(f - row3);
-        else if ((f = strchr(nums, c))) code = 2 + (int)(f - nums);
-        else if ((f = strchr(shifted, c))) code = 2 + (int)(f - shifted), up = 1;
-        else
-            for (size_t k = 0; k < sizeof extra / sizeof extra[0]; k++)
-                if (extra[k].c == c) code = extra[k].code, up = extra[k].shift;
-        if (code) input_key(code, up);
-    }
-}
-static void input_move(int x, int y) {
-    for (int i = 0; i < 1500; i++) {
-        int px = -1, py = -1;
-        if (trilith_vm_pointer(&px, &py) != 0) break;
-        int dx = x - px, dy = y - py;
-        if (abs(dx) < 3 && abs(dy) < 3) break;
-        trilith_vm_mouse_move(dx > 16 ? 16 : dx < -16 ? -16 : dx, dy > 16 ? 16 : dy < -16 ? -16 : dy);
-        usleep(30000);
-    }
-}
-static void *input_thread(void *unused) {
-    (void)unused;
-    long at = 0;
-    for (;;) {
-        if (trilith_vm_state() == 4) { usleep(500000); continue; }
-        char path[sizeof input_path];
-        pthread_mutex_lock(&input_lock);
-        snprintf(path, sizeof path, "%s", input_path);
-        pthread_mutex_unlock(&input_lock);
-        FILE *f = path[0] ? fopen(path, "r") : NULL;
-        char line[512];
-        if (!f) { usleep(500000); continue; }
-        fseek(f, 0, SEEK_END);
-        if (ftell(f) < at) at = 0; /* emptied at a new boot */
-        fseek(f, at, SEEK_SET);
-        while (fgets(line, sizeof line, f) && strchr(line, '\n')) {
-            at = ftell(f);
-            line[strcspn(line, "\n")] = 0;
-            int x, y, px = -1, py = -1;
-            if (sscanf(line, "click %d %d", &x, &y) == 2) {
-                input_move(x, y);
-                trilith_vm_mouse_button(0, 1), usleep(120000), trilith_vm_mouse_button(0, 0);
-            } else if (sscanf(line, "move %d %d", &x, &y) == 2) input_move(x, y);
-            else if (sscanf(line, "key %d", &x) == 1) input_key(x, 0);
-            else if (!strncmp(line, "type ", 5)) input_type(line + 5);
-            else if (sscanf(line, "wait %d", &x) == 1) sleep((unsigned)x);
-            trilith_vm_pointer(&px, &py);
-            __android_log_print(ANDROID_LOG_INFO, "Trilith", "input: %s (pointer at %d, %d)", line, px, py);
-        }
-        fclose(f);
-        usleep(300000);
-    }
-    return NULL;
-}
 
 extern int hv_pvg_vulkan_present_rgba(uint8_t *dst, int dst_stride, int dst_w, int dst_h, uint64_t *generation, int *out_w, int *out_h);
 
@@ -706,13 +612,14 @@ JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_presentSurface(JNI
         int result = trilith_vm_boot_display_since(&px, &w, &h, &stride, &bgen);
         pthread_mutex_unlock(&display_lock);
         if (result == 0 && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+            int geom_ok = 1;
             if (ANativeWindow_getWidth(win) != w || ANativeWindow_getHeight(win) != h ||
                 ANativeWindow_getFormat(win) != WINDOW_FORMAT_RGBA_8888) {
-                ANativeWindow_setBuffersGeometry(win, w, h, WINDOW_FORMAT_RGBA_8888);
-                ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
+                geom_ok = ANativeWindow_setBuffersGeometry(win, w, h, WINDOW_FORMAT_RGBA_8888) == 0;
+                if (geom_ok) ANativeWindow_setBuffersDataSpace(win, ADATASPACE_SRGB);
             }
             ANativeWindow_Buffer buf;
-            if (ANativeWindow_lock(win, &buf, NULL) == 0) {
+            if (geom_ok && ANativeWindow_lock(win, &buf, NULL) == 0) {
                 int cw = w < buf.width ? w : buf.width;
                 int ch = h < buf.height ? h : buf.height;
                 copy_bgra_to_rgba(px, cw, ch, stride, buf.bits, buf.stride * 4);

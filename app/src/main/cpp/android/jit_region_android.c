@@ -68,7 +68,11 @@ static int open_split(HvJitRegion *region, size_t bytes) {
         if (rx != MAP_FAILED) munmap(rx, bytes);
         return -1;
     }
-    if (hv_jit_region_attach(region, rx, rw, bytes) != 0) return -1;
+    if (hv_jit_region_attach(region, rx, rw, bytes) != 0) {
+        munmap(rw, bytes);
+        munmap(rx, bytes);
+        return -1;
+    }
     region->owned = 1;
     trilith_jit_mode = 1;
     return 0;

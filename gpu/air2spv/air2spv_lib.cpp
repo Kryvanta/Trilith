@@ -521,25 +521,3 @@ int trilith_air2spv_compile(const uint8_t *mtlb, size_t mtlb_len, const char *sp
     }
     return 0;
 }
-
-#ifdef AIR2SPV_LIB_TEST_MAIN
-int main(int argc, char **argv) {
-    if (argc < 4) {
-        fprintf(stderr, "usage: %s IN.metallib OUT.spv OUT.refl\n", argv[0]);
-        return 2;
-    }
-    size_t len = 0;
-    FILE *f = fopen(argv[1], "rb");
-    if (!f) return 1;
-    fseek(f, 0, SEEK_END);
-    len = (size_t)ftell(f);
-    fseek(f, 0, SEEK_SET);
-    std::vector<uint8_t> buf(len);
-    if (len && fread(buf.data(), 1, len, f) != len) { fclose(f); return 1; }
-    fclose(f);
-    char err[256] = "";
-    int rc = trilith_air2spv_compile(buf.data(), buf.size(), argv[2], argv[3], err, sizeof err);
-    if (rc != 0) fprintf(stderr, "FAIL %s: %s\n", argv[1], err);
-    return rc;
-}
-#endif

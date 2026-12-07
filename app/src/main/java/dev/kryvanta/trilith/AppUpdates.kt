@@ -112,7 +112,10 @@ object AppUpdates {
             var apk: String? = null
             if (assets != null) for (i in 0 until assets.length()) {
                 val a = assets.getJSONObject(i)
-                if (a.optString("name").lowercase().endsWith(".apk")) { apk = a.optString("browser_download_url"); break }
+                if (a.optString("name").lowercase().endsWith(".apk")) {
+                    apk = a.optString("browser_download_url").ifBlank { null }
+                    break
+                }
             }
             Release(json.getString("tag_name").removePrefix("v"), json.getString("html_url"), apk)
         } finally {

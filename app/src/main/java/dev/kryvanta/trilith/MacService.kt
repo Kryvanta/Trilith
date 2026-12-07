@@ -32,23 +32,24 @@ class MacService : Service() {
         if (dir != null && (st == 0 || st == 2)) {
             cancelPendingPause()
             autoPausedInBackground = false
+            lastError = null
             thread(name = "Trilith root boost", isDaemon = true) {
                 TrilithPrivilegeManager.applyRootVmBoost(Process.myPid())
             }
-            Thread {
-                MacConfig.syncBundledShaders(this@MacService)
-                val ramMb = intent.getIntExtra(EXTRA_RAM, MacConfig.defaultRamMb(this))
-                val cpus = intent.getIntExtra(EXTRA_CPUS, 2)
-                AppUpdates.recordVmMemory(this, "Mac boot", ramMb, cpus)
-                lastError = TrilithCore.boot(
-                    dir,
-                    ramMb,
-                    cpus,
-                    intent.getIntExtra(EXTRA_DISPLAY_WIDTH, 0),
-                    intent.getIntExtra(EXTRA_DISPLAY_HEIGHT, 0)
-                )
-                if (lastError != null) stopSelf()
-            }.start()
+            val ramMb = intent.getIntExtra(EXTRA_RAM, MacConfig.defaultRamMb(this))
+            val cpus = intent.getIntExtra(EXTRA_CPUS, 2)
+            val displayW = intent.getIntExtra(EXTRA_DISPLAY_WIDTH, 0)
+            val displayH = intent.getIntExtra(EXTRA_DISPLAY_HEIGHT, 0)
+            val appCtx = applicationContext
+            lifecycleExecutor.execute {
+                val cur = TrilithCore.state()
+                if (cur != 0 && cur != 2) return@execute
+                MacConfig.syncBundledShaders(appCtx)
+                AppUpdates.recordVmMemory(appCtx, "Mac boot", ramMb, cpus)
+                val err = TrilithCore.boot(dir, ramMb, cpus, displayW, displayH)
+                lastError = err
+                if (err != null) stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
@@ -185,6 +186,18 @@ class MacService : Service() {
                     autoPausedInBackground = false
                 }
                 if (onResumed != null) mainHandler.post(onResumed)
+            }
+        }
+
+        fun pauseNow(context: Context, onPaused: ((String?) -> Unit)? = null) {
+            cancelPendingPause()
+            val appCtx = context.applicationContext
+            lifecycleExecutor.execute {
+                val err = if (TrilithCore.state() == 1) TrilithCore.pause() else null
+                if (TrilithCore.state() == 4) {
+                    updateNotification(appCtx, paused = true)
+                }
+                if (onPaused != null) mainHandler.post { onPaused(err) }
             }
         }
     }

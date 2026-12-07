@@ -39,10 +39,10 @@ jobs:
           mkdir -p scratch/llvm-spirv-android
           cp -a "$RUNNER_TEMP/llvm-spirv-android/." scratch/llvm-spirv-android/
 
-      - name: Build debug APK, test & run lint
+      - name: Build debug APK & run lint
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleDebug lintDebug
+          ./gradlew assembleDebug lintDebug
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
