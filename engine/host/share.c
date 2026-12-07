@@ -637,29 +637,172 @@ static const char install_script[] =
     "launchctl bootstrap \"gui/$(id -u)\" \"$P\"\n"
     "echo 'Trilith is set up. You can close this window.'\n";
 
+/* Pure POSIX /bin/sh + LaunchAgent clipboard sync used when no compiled host agent binary is bundled (Android). */
+static const char install_clipboard_script[] =
+    "#!/bin/sh\n"
+    "D=\"$HOME/Library/Application Support/Trilith\"\n"
+    "S=\"$D/trilith-clipboard.sh\"\n"
+    "P=\"$HOME/Library/LaunchAgents/com.trilith.agent.plist\"\n"
+    "mkdir -p \"$D\" \"$HOME/Library/LaunchAgents\"\n"
+    "launchctl bootout \"gui/$(id -u)/com.trilith.agent\" </dev/null >/dev/null 2>&1 || true\n"
+    "cat > \"$S\" <<'TRILITH_CLIP_EOF'\n"
+    "#!/bin/sh\n"
+    "URL=\"http://" HV_SHARE_ADDR "/.trilith/clipboard\"\n"
+    "TMPD=$(mktemp -d /tmp/trilith-clip.XXXXXX) || exit 1\n"
+    "CHILD=\"\"\n"
+    "cleanup() {\n"
+    "  [ -n \"$CHILD\" ] && kill \"$CHILD\" 2>/dev/null || true\n"
+    "  rm -rf \"$TMPD\"\n"
+    "}\n"
+    "trap cleanup EXIT INT TERM\n"
+    ": > \"$TMPD/last_hash\"\n"
+    ": > \"$TMPD/local_hash\"\n"
+    "(\n"
+    "  SEQ=0\n"
+    "  while :; do\n"
+    "    CODE=$(curl -fsS --max-time 35 -D \"$TMPD/hdr\" -o \"$TMPD/body\" -w '%{http_code}' \"$URL?since=$SEQ\" 2>/dev/null || echo 000)\n"
+    "    NEW_SEQ=$(awk -F': *' 'tolower($1)==\"x-trilith-seq\"{gsub(/\\r/,\"\",$2); print $2}' \"$TMPD/hdr\" 2>/dev/null)\n"
+    "    case \"$NEW_SEQ\" in\n"
+    "      [0-9]*) [ -n \"$NEW_SEQ\" ] && SEQ=\"$NEW_SEQ\" ;;\n"
+    "    esac\n"
+    "    if [ \"$CODE\" = \"200\" ] && [ -s \"$TMPD/body\" ]; then\n"
+    "      H=$(shasum \"$TMPD/body\" 2>/dev/null | awk '{print $1}')\n"
+    "      printf '%s\\n' \"$H\" > \"$TMPD/last_hash\"\n"
+    "      pbcopy < \"$TMPD/body\" 2>/dev/null || true\n"
+    "    elif [ \"$CODE\" = \"000\" ]; then\n"
+    "      sleep 2\n"
+    "    fi\n"
+    "  done\n"
+    ") &\n"
+    "CHILD=$!\n"
+    "while :; do\n"
+    "  pbpaste > \"$TMPD/out\" 2>/dev/null || : > \"$TMPD/out\"\n"
+    "  if [ -s \"$TMPD/out\" ]; then\n"
+    "    SZ=$(wc -c < \"$TMPD/out\" | tr -d ' ')\n"
+    "    if [ \"${SZ:-0}\" -le 262144 ]; then\n"
+    "      H=$(shasum \"$TMPD/out\" 2>/dev/null | awk '{print $1}')\n"
+    "      LAST=$(cat \"$TMPD/last_hash\" 2>/dev/null || true)\n"
+    "      PREV=$(cat \"$TMPD/local_hash\" 2>/dev/null || true)\n"
+    "      if [ -n \"$H\" ] && [ \"$H\" != \"$LAST\" ] && [ \"$H\" != \"$PREV\" ]; then\n"
+    "        printf '%s\\n' \"$H\" > \"$TMPD/local_hash\"\n"
+    "        printf '%s\\n' \"$H\" > \"$TMPD/last_hash\"\n"
+    "        curl -fsS --max-time 5 -X PUT --data-binary \"@$TMPD/out\" \"$URL\" >/dev/null 2>&1 || true\n"
+    "      fi\n"
+    "    fi\n"
+    "  fi\n"
+    "  sleep 1\n"
+    "done\n"
+    "TRILITH_CLIP_EOF\n"
+    "chmod 755 \"$S\"\n"
+    "cat > \"$P\" <<EOF\n"
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+    "<plist version=\"1.0\"><dict>\n"
+    "<key>Label</key><string>com.trilith.agent</string>\n"
+    "<key>ProgramArguments</key><array><string>$S</string></array>\n"
+    "<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>\n"
+    "<key>LimitLoadToSessionType</key><string>Aqua</string>\n"
+    "<key>ProcessType</key><string>Background</string>\n"
+    "</dict></plist>\n"
+    "EOF\n"
+    "launchctl bootstrap \"gui/$(id -u)\" \"$P\" </dev/null\n"
+    "echo 'Trilith live clipboard sync is running. You can close this window.'\n";
+
 /* What "curl -s http://10.0.2.4/.trilith/lighten | sh" runs in macOS: less background work and drawing, for a Mac
-   whose CPUs are emulated: less animation and drawing, and the system part (update checks, Time Machine) with the
-   Mac's password once. Apple's own background agents can't be turned off with System Integrity Protection on
-   (launchctl disable of gui/ agents did not survive a log out on the Mac bench, 2026-11-08), so it doesn't try.
-   Reduce Motion and Reduce Transparency need System Settings (a script can't write com.apple.universalaccess).
-   Nothing reads the script's own stdin (sh is reading the script from it). */
+   whose CPUs are emulated. Launchd daemon list, MiniBuddy/UserAccountUpdater stamps, launchd override sync,
+   and shrink cleanup are adapted from mxhm11cr/WSM (Apache-2.0).
+   POSIX /bin/sh only; nothing reads the script's own stdin (sh is reading the script from it). */
+#define TRILITH_USER_JOBS \
+    "com.apple.assistantd com.apple.assistant_service com.apple.assistant_cdmd com.apple.siri.context.service " \
+    "com.apple.siriactionsd com.apple.siriinferenced com.apple.siriknowledged com.apple.sirittsd com.apple.SiriTTSTrainingAgent " \
+    "com.apple.intelligencecontextd com.apple.intelligenceflowd com.apple.intelligenceplatformd com.apple.intelligencetasksd " \
+    "com.apple.generativeexperiencesd com.apple.knowledge-agent com.apple.knowledgeconstructiond com.apple.suggestd " \
+    "com.apple.duetexpertd com.apple.parsecd com.apple.parsec-fbf com.apple.triald com.apple.mlhostd com.apple.translationd " \
+    "com.apple.spotlightknowledged com.apple.spotlightknowledged.importer com.apple.spotlightknowledged.updater " \
+    "com.apple.ContextStoreAgent com.apple.routined com.apple.CoreRoutine.helperservice com.apple.biomesyncd " \
+    "com.apple.Spotlight com.apple.corespotlightd com.apple.managedcorespotlightd com.apple.metadata.mdbulkimport com.apple.helpd " \
+    "com.apple.imagent com.apple.imcore.imtransferagent com.apple.imdpersistence.IMDPersistenceAgent " \
+    "com.apple.telephonyutilities.callservicesd com.apple.callhistoryd com.apple.CallHistoryPluginHelper com.apple.CallHistorySyncHelper " \
+    "com.apple.callintelligenced com.apple.sharingd com.apple.rapportd com.apple.RapportUIAgent com.apple.StatusKitAgent " \
+    "com.apple.sociallayerd com.apple.liveactivitiesd " \
+    "com.apple.findmy.findmylocateagent com.apple.findmymacmessenger com.apple.icloud.findmydeviced.findmydevice-user-agent " \
+    "com.apple.icloud.searchpartyuseragent com.apple.familycircled com.apple.familynotificationd com.apple.FamilyControlsAgent " \
+    "com.apple.familycontrols.useragent com.apple.ScreenTimeAgent com.apple.ScreenTimeSettingsAgent com.apple.UsageTrackingAgent " \
+    "com.apple.dmd com.apple.AppSSOAgent " \
+    "com.apple.photoanalysisd com.apple.photolibraryd com.apple.mediaanalysisd com.apple.cloudphotod com.apple.CloudPhotosConfiguration " \
+    "com.apple.amp.mediasharingd com.apple.AMPLibraryAgent com.apple.itunescloudd com.apple.bird " \
+    "com.apple.ap.adprivacyd com.apple.ap.promotedcontentd com.apple.SoftwareUpdateNotificationManager com.apple.financed " \
+    "com.apple.chronod com.apple.newsd com.apple.weatherd com.apple.tipsd com.apple.gamed com.apple.homed com.apple.passd " \
+    "com.apple.navd com.apple.geod com.apple.CoreLocationAgent com.apple.notificationcenterui.agent " \
+    "com.apple.AddressBook.SourceSync com.apple.AddressBook.abd com.apple.AddressBook.AssistantService " \
+    "com.apple.metrickitd com.apple.diagnosticextensionsd com.apple.ReportCrash com.apple.spindump_agent " \
+    "com.apple.accessibility.heard com.apple.wifi.WiFiAgent com.apple.remindd com.apple.SafariBookmarksSyncAgent"
+
+#define TRILITH_SYSTEM_JOBS \
+    "com.apple.analyticsd com.apple.audioanalyticsd com.apple.ecosystemanalyticsd com.apple.wifianalyticsd " \
+    "com.apple.osanalytics.osanalyticshelper com.apple.systemstats.analysis com.apple.systemstats.daily " \
+    "com.apple.systemstats.microstackshot_periodic com.apple.spindump com.apple.metadata.mds.spindump " \
+    "com.apple.PerfPowerServices com.apple.PerfPowerServicesExtended com.apple.perfpowermetricd " \
+    "com.apple.triald.system com.apple.modelmanagerd com.apple.contextstored " \
+    "com.apple.softwareupdated com.apple.mobile.softwareupdated com.apple.managedappdistributiond " \
+    "com.apple.gamepolicyd com.apple.findmymacd com.apple.findmymacmessenger com.apple.findmy.findmybeaconingd " \
+    "com.apple.icloud.findmydeviced com.apple.icloud.searchpartyd com.apple.backupd com.apple.backupd-helper " \
+    "com.apple.InstallerDiagnostics.installerdiagd com.apple.InstallerDiagnostics.installerdiagwatcher " \
+    "com.apple.wifip2pd com.apple.wifivelocityd com.apple.biometrickitd com.apple.inputanalyticsd com.apple.mediaanalysisd"
+
 static const char lighten_script[] =
     "#!/bin/sh\n"
     "echo 'Making macOS lighter for Trilith...'\n"
-    "defaults write com.apple.universalaccess reduceMotion -bool true 2>/dev/null </dev/null || "
+    "U=$(id -u)\n"
+    "HAVE_SUDO=0\n"
+    "if sudo -n true </dev/null >/dev/null 2>&1; then\n"
+    "  HAVE_SUDO=1\n"
+    "elif [ -r /dev/tty ]; then\n"
+    "  echo 'Optional: enter Mac password for system-wide optimization (or press Enter 3x to skip):'\n"
+    "  if sudo -v </dev/tty 2>/dev/null; then HAVE_SUDO=1; fi\n"
+    "fi\n"
+    "defaults write com.apple.universalaccess reduceMotion -bool true </dev/null 2>/dev/null || "
     "echo '  Reduce Motion: turn it on in System Settings, Accessibility, Motion.'\n"
-    "defaults write com.apple.universalaccess reduceTransparency -bool true 2>/dev/null </dev/null || "
+    "defaults write com.apple.universalaccess reduceTransparency -bool true </dev/null 2>/dev/null || "
     "echo '  Reduce Transparency: turn it on in System Settings, Accessibility, Display.'\n"
     "defaults write -g NSAutomaticWindowAnimationsEnabled -bool false </dev/null\n"
     "defaults write -g NSWindowResizeTime -float 0.001 </dev/null\n"
+    "defaults write -g NSQuitAlwaysKeepsWindows -bool false </dev/null\n"
     "defaults write com.apple.dock launchanim -bool false </dev/null\n"
+    "defaults write com.apple.dock mineffect -string scale </dev/null\n"
+    "defaults write com.apple.dock show-recents -bool false </dev/null\n"
     "defaults -currentHost write com.apple.screensaver idleTime -int 0 </dev/null\n"
     "defaults write com.apple.WindowManager StandardHideWidgets -int 1 </dev/null\n"
     "defaults write com.apple.WindowManager StageManagerHideWidgets -int 1 </dev/null\n"
+    "defaults write com.apple.WindowManager EnableStandardClickToShowDesktop -bool false </dev/null\n"
+    "defaults write com.apple.WindowManager EnableTilingByEdgeDrag -bool false </dev/null\n"
+    "defaults write com.apple.WindowManager EnableTopTilingByEdgeDrag -bool false </dev/null\n"
+    "defaults write com.apple.loginwindow TALLogoutSavesState -bool false </dev/null\n"
+    "defaults write com.apple.loginwindow LoginwindowLaunchesRelaunchApps -bool false </dev/null\n"
+    "rm -f \"$HOME\"/Library/Preferences/ByHost/com.apple.loginwindow.*.plist 2>/dev/null\n"
+    "SA_V=$(sw_vers -productVersion 2>/dev/null)\n"
+    "SA_B=$(sw_vers -buildVersion 2>/dev/null)\n"
+    "if [ -n \"$SA_V\" ] && [ -n \"$SA_B\" ]; then\n"
+    "  for k in LastSeenCloudProductVersion LastSeenSyncProductVersion LastSeenDiagnosticsProductVersion "
+    "LastSeenSiriProductVersion LastSeenAgeRangeSelectionProductVersion DidSeeNewFeaturesProductVersion; do\n"
+    "    defaults write com.apple.SetupAssistant \"$k\" -string \"$SA_V\" </dev/null\n"
+    "  done\n"
+    "  defaults write com.apple.SetupAssistant LastSeenBuddyBuildVersion -string \"$SA_B\" </dev/null\n"
+    "  defaults write com.apple.SetupAssistant MiniBuddyLaunchReason -int 0 </dev/null\n"
+    "  defaults write com.apple.SetupAssistant MiniBuddyShouldLaunchToResumeSetup -bool false </dev/null\n"
+    "  defaults write com.apple.loginwindow BuildVersionStampAsString -string \"$SA_B\" </dev/null\n"
+    "  defaults write com.apple.loginwindow SystemVersionStampAsString -string \"$SA_V\" </dev/null\n"
+    "  defaults write com.apple.loginwindow lastUpdatedBuildVersion -string \"$SA_B\" </dev/null\n"
+    "  defaults write com.apple.loginwindow lastUpdatedSystemVersion -string \"$SA_V\" </dev/null\n"
+    "  defaults write com.apple.UserAccountUpdater lastUpdatedBuildVersion -string \"$SA_B\" </dev/null\n"
+    "  defaults write com.apple.UserAccountUpdater lastUpdatedSystemVersion -string \"$SA_V\" </dev/null\n"
+    "fi\n"
+    "defaults read com.apple.loginwindow MiniBuddyLaunch </dev/null >/dev/null 2>&1 && "
+    "defaults delete com.apple.loginwindow MiniBuddyLaunch </dev/null 2>/dev/null || true\n"
     "W=\"/System/Library/Desktop Pictures/Solid Colors/Black.png\"\n"
     "[ -f \"$W\" ] || W=$(ls \"/System/Library/Desktop Pictures/Solid Colors/\"*.png 2>/dev/null | head -1)\n"
     "if [ -n \"$W\" ]; then\n"
-    "  osascript -l JavaScript - \"$W\" >/dev/null 2>&1 <<'JS'\n"
+    "  osascript -l JavaScript - \"$W\" </dev/null >/dev/null 2>&1 <<'JS'\n"
     "ObjC.import('AppKit');\n"
     "function run(argv) {\n"
     "  var url = $.NSURL.fileURLWithPath(argv[0]), screens = $.NSScreen.screens;\n"
@@ -668,25 +811,361 @@ static const char lighten_script[] =
     "}\n"
     "JS\n"
     "fi\n"
-    "killall Dock 2>/dev/null\n"
-    "echo 'Done: window and Dock animations, desktop widgets, the screen saver and a moving wallpaper are off.'\n"
+    "USER_JOBS=\"" TRILITH_USER_JOBS "\"\n"
+    "for j in $USER_JOBS; do\n"
+    "  launchctl disable \"gui/$U/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "  launchctl bootout \"gui/$U/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "done\n"
+    "if [ \"$HAVE_SUDO\" = 1 ]; then\n"
+    "  for j in $USER_JOBS; do\n"
+    "    sudo launchctl disable \"user/$U/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "  done\n"
+    "  SYSTEM_JOBS=\"" TRILITH_SYSTEM_JOBS "\"\n"
+    "  for j in $SYSTEM_JOBS; do\n"
+    "    sudo launchctl disable \"system/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "    sudo launchctl bootout \"system/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "  done\n"
+    "  sudo launchctl enable system/com.apple.mds </dev/null >/dev/null 2>&1 || true\n"
+    "  sudo mdutil -a -i off </dev/null >/dev/null 2>&1 || true\n"
+    "  sudo log config --mode \"level:default\" </dev/null >/dev/null 2>&1 || true\n"
+    "  sudo pmset -a displaysleep 0 sleep 0 disksleep 0 powernap 0 </dev/null >/dev/null 2>&1 || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled -bool false </dev/null 2>/dev/null || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload -bool false </dev/null 2>/dev/null || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall -bool false </dev/null 2>/dev/null || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall -bool false </dev/null 2>/dev/null || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.SoftwareUpdate AutomaticallyInstallMacOSUpdates -bool true </dev/null 2>/dev/null || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false </dev/null 2>/dev/null || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.TimeMachine DoNotOfferNewDisksForBackup -bool true </dev/null 2>/dev/null || true\n"
+    "  sudo defaults write /Library/Preferences/com.apple.keyboardtype keyboardtype -dict-add \"1-1575-0\" -int 40 </dev/null 2>/dev/null || true\n"
+    "  sudo chmod 644 /Library/Preferences/com.apple.SoftwareUpdate.plist /Library/Preferences/com.apple.TimeMachine.plist "
+    "/Library/Preferences/com.apple.keyboardtype.plist </dev/null 2>/dev/null || true\n"
+    "  if [ -n \"$SA_V\" ] && [ -n \"$SA_B\" ]; then\n"
+    "    sudo defaults write /Library/Preferences/com.apple.SetupAssistant LastPreLoginTasksPerformedVersion -string \"$SA_V\" </dev/null 2>/dev/null || true\n"
+    "    sudo defaults write /Library/Preferences/com.apple.SetupAssistant LastPreLoginTasksPerformedBuild -string \"$SA_B\" </dev/null 2>/dev/null || true\n"
+    "  fi\n"
+    "fi\n"
+    "pkill -x Tips </dev/null >/dev/null 2>&1 || true\n"
+    "killall Dock WindowManager tipsd chronod Spotlight corespotlightd spotlightknowledged duetexpertd siriinferenced "
+    "SoftwareUpdateNotificationManager photoanalysisd mediaanalysisd knowledge-agent suggestd triald SafariBookmarksSyncAgent 2>/dev/null || true\n"
+    "sync; sleep 1; sync\n"
+    "ON=$(launchctl print-disabled \"gui/$U\" 2>/dev/null | grep -c '=> disabled' || true)\n"
+    "echo \"Done: animations, heavy wallpaper, and $ON background agents disabled (system tweaks: $HAVE_SUDO).\"\n"
     "echo 'Also turn on Reduce Motion and Reduce Transparency: System Settings, Accessibility.'\n"
     "echo 'Log out and back in for all of it to take effect. To undo: curl -s http://" HV_SHARE_ADDR "/.trilith/unlighten | sh'\n";
 
-/* And back. The wallpaper stays as it is: pick one in System Settings. */
+/* Symmetrically re-enables services and settings changed by lighten_script. */
 static const char unlighten_script[] =
     "#!/bin/sh\n"
-    "defaults write com.apple.universalaccess reduceMotion -bool false 2>/dev/null </dev/null\n"
-    "defaults write com.apple.universalaccess reduceTransparency -bool false 2>/dev/null </dev/null\n"
-    "defaults delete -g NSAutomaticWindowAnimationsEnabled 2>/dev/null </dev/null\n"
-    "defaults delete -g NSWindowResizeTime 2>/dev/null </dev/null\n"
-    "defaults delete com.apple.dock launchanim 2>/dev/null </dev/null\n"
-    "defaults -currentHost delete com.apple.screensaver idleTime 2>/dev/null </dev/null\n"
+    "echo 'Restoring macOS defaults...'\n"
+    "U=$(id -u)\n"
+    "HAVE_SUDO=0\n"
+    "if sudo -n true </dev/null >/dev/null 2>&1; then\n"
+    "  HAVE_SUDO=1\n"
+    "elif [ -r /dev/tty ]; then\n"
+    "  if sudo -v </dev/tty 2>/dev/null; then HAVE_SUDO=1; fi\n"
+    "fi\n"
+    "defaults write com.apple.universalaccess reduceMotion -bool false </dev/null 2>/dev/null || true\n"
+    "defaults write com.apple.universalaccess reduceTransparency -bool false </dev/null 2>/dev/null || true\n"
+    "defaults delete -g NSAutomaticWindowAnimationsEnabled </dev/null 2>/dev/null || true\n"
+    "defaults delete -g NSWindowResizeTime </dev/null 2>/dev/null || true\n"
+    "defaults delete -g NSQuitAlwaysKeepsWindows </dev/null 2>/dev/null || true\n"
+    "defaults delete com.apple.dock launchanim </dev/null 2>/dev/null || true\n"
+    "defaults delete com.apple.dock mineffect </dev/null 2>/dev/null || true\n"
+    "defaults delete com.apple.dock show-recents </dev/null 2>/dev/null || true\n"
+    "defaults -currentHost delete com.apple.screensaver idleTime </dev/null 2>/dev/null || true\n"
     "defaults write com.apple.WindowManager StandardHideWidgets -int 0 </dev/null\n"
     "defaults write com.apple.WindowManager StageManagerHideWidgets -int 0 </dev/null\n"
-    "killall Dock 2>/dev/null\n"
+    "defaults delete com.apple.WindowManager EnableStandardClickToShowDesktop </dev/null 2>/dev/null || true\n"
+    "defaults delete com.apple.WindowManager EnableTilingByEdgeDrag </dev/null 2>/dev/null || true\n"
+    "defaults delete com.apple.WindowManager EnableTopTilingByEdgeDrag </dev/null 2>/dev/null || true\n"
+    "defaults delete com.apple.loginwindow TALLogoutSavesState </dev/null 2>/dev/null || true\n"
+    "defaults delete com.apple.loginwindow LoginwindowLaunchesRelaunchApps </dev/null 2>/dev/null || true\n"
+    "USER_JOBS=\"" TRILITH_USER_JOBS "\"\n"
+    "for j in $USER_JOBS; do\n"
+    "  launchctl enable \"gui/$U/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "done\n"
+    "if [ \"$HAVE_SUDO\" = 1 ]; then\n"
+    "  for j in $USER_JOBS; do\n"
+    "    sudo launchctl enable \"user/$U/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "  done\n"
+    "  SYSTEM_JOBS=\"" TRILITH_SYSTEM_JOBS "\"\n"
+    "  for j in $SYSTEM_JOBS; do\n"
+    "    sudo launchctl enable \"system/$j\" </dev/null >/dev/null 2>&1 || true\n"
+    "  done\n"
+    "  sudo mdutil -a -i on </dev/null >/dev/null 2>&1 || true\n"
+    "  sudo defaults delete /Library/Preferences/com.apple.SoftwareUpdate AutomaticCheckEnabled </dev/null 2>/dev/null || true\n"
+    "  sudo defaults delete /Library/Preferences/com.apple.SoftwareUpdate AutomaticDownload </dev/null 2>/dev/null || true\n"
+    "  sudo defaults delete /Library/Preferences/com.apple.SoftwareUpdate CriticalUpdateInstall </dev/null 2>/dev/null || true\n"
+    "  sudo defaults delete /Library/Preferences/com.apple.SoftwareUpdate ConfigDataInstall </dev/null 2>/dev/null || true\n"
+    "  sudo defaults delete /Library/Preferences/com.apple.commerce AutoUpdate </dev/null 2>/dev/null || true\n"
+    "  sudo defaults delete /Library/Preferences/com.apple.TimeMachine DoNotOfferNewDisksForBackup </dev/null 2>/dev/null || true\n"
+    "fi\n"
+    "killall Dock WindowManager 2>/dev/null || true\n"
+    "sync; sleep 1; sync\n"
     "echo 'Back as it was, apart from the wallpaper (System Settings, Wallpaper).'\n"
     "echo 'Log out and back in (or restart) for all of it to take effect.'\n";
+
+/* Removes installer leftovers, heavy MobileAssets, old logs, sleepimage, and APFS local snapshots
+   without touching font/system caches (adapted from mxhm11cr/WSM wsm-shrink.sh, Apache-2.0). */
+#define TRILITH_SHRINK_BODY \
+    "echo 'Reclaiming macOS disk space for Trilith...'\n" \
+    "HAVE_SUDO=0\n" \
+    "if sudo -n true </dev/null >/dev/null 2>&1; then\n" \
+    "  HAVE_SUDO=1\n" \
+    "elif [ -r /dev/tty ]; then\n" \
+    "  echo 'Enter Mac password to remove system leftovers and snapshots:'\n" \
+    "  if sudo -v </dev/tty 2>/dev/null; then HAVE_SUDO=1; fi\n" \
+    "fi\n" \
+    "BEFORE=$(df -k /System/Volumes/Data | awk 'NR==2 {print $3}')\n" \
+    "rm -rf \"$HOME\"/Library/Logs/* 2>/dev/null || true\n" \
+    "if [ \"$HAVE_SUDO\" = 1 ]; then\n" \
+    "  sudo rm -rf \"/macOS Install Data\" /Applications/Install\\ macOS*.app \"/System/Volumes/Data/macOS Install Data\" 2>/dev/null || true\n" \
+    "  sudo rm -rf \"/System/Volumes/Data/Previous Content/\"* 2>/dev/null || true\n" \
+    "  sudo rm -rf /Library/Updates/* /private/var/db/softwareupdate/* 2>/dev/null || true\n" \
+    "  sudo rm -rf /System/Library/AssetsV2/com_apple_MobileAsset_UAF_* /System/Library/AssetsV2/com_apple_MobileAsset_Trial* " \
+    "/System/Library/AssetsV2/com_apple_MobileAsset_VoiceServices* /System/Library/AssetsV2/com_apple_MobileAsset_Speech* " \
+    "/System/Library/AssetsV2/com_apple_MobileAsset_LinguisticData* 2>/dev/null || true\n" \
+    "  sudo rm -rf /private/var/MobileAsset/AssetsV2/com_apple_MobileAsset_UAF_* /private/var/MobileAsset/AssetsV2/com_apple_MobileAsset_Trial* 2>/dev/null || true\n" \
+    "  sudo rm -rf \"/Library/Application Support/com.apple.idleassetsd/Customer/\"* 2>/dev/null || true\n" \
+    "  sudo log erase --all </dev/null >/dev/null 2>&1 || true\n" \
+    "  sudo rm -rf /private/var/log/*.gz /private/var/log/asl/*.asl /Library/Logs/DiagnosticReports/* 2>/dev/null || true\n" \
+    "  sudo mdutil -a -i off </dev/null >/dev/null 2>&1 || true\n" \
+    "  sudo mdutil -a -E </dev/null >/dev/null 2>&1 || true\n" \
+    "  sudo rm -f /private/var/vm/sleepimage 2>/dev/null || true\n" \
+    "  for s in $(tmutil listlocalsnapshotdates / 2>/dev/null | grep -E '^[0-9]'); do\n" \
+    "    sudo tmutil deletelocalsnapshots \"$s\" </dev/null >/dev/null 2>&1 || true\n" \
+    "  done\n" \
+    "else\n" \
+    "  echo 'Warning: skipped system cleanup because sudo was unavailable.'\n" \
+    "fi\n" \
+    "sync\n" \
+    "AFTER=$(df -k /System/Volumes/Data | awk 'NR==2 {print $3}')\n" \
+    "FREED=$(( (BEFORE - AFTER) / 1024 ))\n" \
+    "USED=$(df -h /System/Volumes/Data | awk 'NR==2 {print $3}')\n" \
+    "echo \"Freed $FREED MB inside macOS (Data volume now uses $USED).\"\n"
+
+static const char shrink_script[] =
+    "#!/bin/sh\n"
+    TRILITH_SHRINK_BODY
+    "echo 'Tip: run curl -s http://" HV_SHARE_ADDR "/.trilith/shrink-compact | sh to punch sparse holes on Android storage.'\n";
+
+static const char shrink_compact_script[] =
+    "#!/bin/sh\n"
+    TRILITH_SHRINK_BODY
+    "if [ \"$HAVE_SUDO\" = 1 ]; then\n"
+    "  AVAIL_MB=$(df -m /System/Volumes/Data 2>/dev/null | awk 'NR==2 {print $4}')\n"
+    "  case \"$AVAIL_MB\" in \"\"|*[!0-9]*) AVAIL_MB=0 ;; esac\n"
+    "  if [ \"$AVAIL_MB\" -gt 768 ]; then\n"
+    "    COUNT=$(( (AVAIL_MB - 512) / 4 ))\n"
+    "    if [ \"$COUNT\" -gt 0 ]; then\n"
+    "      echo \"Zeroing free space ($((COUNT * 4)) MB, leaving 512 MB headroom)...\"\n"
+    "      sudo dd if=/dev/zero of=/private/var/tmp/trilith-zero bs=4m count=\"$COUNT\" </dev/null 2>/dev/null || true\n"
+    "      sync\n"
+    "      sudo rm -f /private/var/tmp/trilith-zero\n"
+    "      sync\n"
+    "      echo 'Sparse disk compaction complete.'\n"
+    "    fi\n"
+    "  else\n"
+    "    echo 'Not enough free headroom (>768 MB required) for safe zero-fill compaction.'\n"
+    "  fi\n"
+    "fi\n";
+
+/* Installs .app, .dmg, .pkg/.mpkg, .zip, .xip, or .tar* from the shared folder or given paths,
+   with Gatekeeper/xattr/codesign/Xcode fixups (adapted from mxhm11cr/WSM wsm-install.sh, Apache-2.0). */
+static const char install_app_script[] =
+    "#!/bin/sh\n"
+    "WORK=$(mktemp -d /tmp/trilith-install.XXXXXX) || exit 1\n"
+    "MOUNTS_FILE=\"$WORK/.mounts\"\n"
+    "INSTALLED_FILE=\"$WORK/.installed\"\n"
+    "MARKER=\"$WORK/.marker\"\n"
+    ": > \"$MOUNTS_FILE\"\n"
+    ": > \"$INSTALLED_FILE\"\n"
+    "touch \"$MARKER\"\n"
+    "sleep 1\n"
+    "cleanup() {\n"
+    "  while IFS= read -r m; do\n"
+    "    [ -n \"$m\" ] && hdiutil detach \"$m\" -force -quiet </dev/null >/dev/null 2>&1 || true\n"
+    "  done < \"$MOUNTS_FILE\"\n"
+    "  rm -rf \"$WORK\"\n"
+    "}\n"
+    "trap cleanup EXIT INT TERM\n"
+    "stage() { printf '==> %s\\n' \"$*\"; }\n"
+    "fail() { printf 'Error: %s\\n' \"$*\" >&2; exit 1; }\n"
+    "HAVE_SUDO=0\n"
+    "if sudo -n true </dev/null >/dev/null 2>&1; then\n"
+    "  HAVE_SUDO=1\n"
+    "elif [ -r /dev/tty ]; then\n"
+    "  echo 'Optional: enter Mac password to install into /Applications (or press Enter 3x to skip):'\n"
+    "  if sudo -v </dev/tty 2>/dev/null; then HAVE_SUDO=1; fi\n"
+    "fi\n"
+    "run_priv() {\n"
+    "  if [ \"$HAVE_SUDO\" = 1 ]; then sudo \"$@\" </dev/null; else \"$@\" </dev/null; fi\n"
+    "}\n"
+    "fixup_app() {\n"
+    "  _app=\"$1\"\n"
+    "  _plist=\"$_app/Contents/Info.plist\"\n"
+    "  [ -f \"$_plist\" ] || return 0\n"
+    "  run_priv xattr -dr com.apple.quarantine \"$_app\" >/dev/null 2>&1 || true\n"
+    "  run_priv xattr -dr com.apple.provenance \"$_app\" >/dev/null 2>&1 || true\n"
+    "  _exe=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \"$_plist\" 2>/dev/null || true)\n"
+    "  _bin=\"$_app/Contents/MacOS/$_exe\"\n"
+    "  if [ -n \"$_exe\" ] && [ -f \"$_bin\" ]; then\n"
+    "    [ -x \"$_bin\" ] || run_priv chmod -R a+rX,u+w \"$_app\" >/dev/null 2>&1 || true\n"
+    "    [ -x \"$_bin\" ] || run_priv chmod a+x \"$_app\"/Contents/MacOS/* >/dev/null 2>&1 || true\n"
+    "    _archs=$(lipo -archs \"$_bin\" 2>/dev/null || true)\n"
+    "    case \" $_archs \" in\n"
+    "      *\" arm64 \"*|\"  \") ;;\n"
+    "      *) echo \"Note: $(basename \"$_app\" .app) is built for $_archs (requires Rosetta 2 for x86_64 binaries).\" ;;\n"
+    "    esac\n"
+    "  fi\n"
+    "  _bid=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \"$_plist\" 2>/dev/null || true)\n"
+    "  case \"$_bid\" in\n"
+    "    com.apple.*) ;;\n"
+    "    *)\n"
+    "      if ! codesign --verify --deep --strict \"$_app\" </dev/null >/dev/null 2>&1; then\n"
+    "        stage \"Repairing signature of $(basename \"$_app\" .app)\"\n"
+    "        run_priv codesign --force --deep --sign - \"$_app\" >/dev/null 2>&1 || true\n"
+    "      fi\n"
+    "      ;;\n"
+    "  esac\n"
+    "  if [ \"$_bid\" = \"com.apple.dt.Xcode\" ]; then\n"
+    "    stage 'Preparing Xcode for first launch'\n"
+    "    _dev=\"$_app/Contents/Developer\"\n"
+    "    run_priv xcode-select -s \"$_dev\" >/dev/null 2>&1 || true\n"
+    "    run_priv \"$_dev/usr/bin/xcodebuild\" -license accept >/dev/null 2>&1 || true\n"
+    "    run_priv \"$_dev/usr/bin/xcodebuild\" -runFirstLaunch || true\n"
+    "    run_priv /usr/sbin/DevToolsSecurity -enable >/dev/null 2>&1 || true\n"
+    "  fi\n"
+    "  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f \"$_app\" </dev/null >/dev/null 2>&1 &\n"
+    "  return 0\n"
+    "}\n"
+    "install_app() {\n"
+    "  _src=\"${1%/}\"\n"
+    "  _name=$(basename \"$_src\")\n"
+    "  _dst=\"/Applications/$_name\"\n"
+    "  if [ \"$_src\" = \"$_dst\" ]; then\n"
+    "    printf '%s\\n' \"$_dst\" >> \"$INSTALLED_FILE\"\n"
+    "    return 0\n"
+    "  fi\n"
+    "  stage \"Installing $_name\"\n"
+    "  run_priv rm -rf \"$_dst\" || true\n"
+    "  run_priv ditto \"$_src\" \"$_dst\" || fail \"couldn't copy $_name\"\n"
+    "  run_priv xattr -dr com.apple.quarantine \"$_dst\" >/dev/null 2>&1 || true\n"
+    "  printf '%s\\n' \"$_dst\" >> \"$INSTALLED_FILE\"\n"
+    "}\n"
+    "install_pkg() {\n"
+    "  _pkg=\"$1\"\n"
+    "  stage \"Running installer for $(basename \"$_pkg\")\"\n"
+    "  [ \"$HAVE_SUDO\" = 1 ] || fail \"sudo is required to install packages ($(basename \"$_pkg\"))\"\n"
+    "  sudo installer -pkg \"$_pkg\" -target / </dev/null || fail \"package installer failed for $(basename \"$_pkg\")\"\n"
+    "  find /Applications -maxdepth 2 -name '*.app' -newer \"$MARKER\" 2>/dev/null >> \"$INSTALLED_FILE\" || true\n"
+    "}\n"
+    "handle_dir() {\n"
+    "  _dir=\"$1\"\n"
+    "  _found=0\n"
+    "  for _a in \"$_dir\"/*.app \"$_dir\"/*/*.app; do\n"
+    "    [ -e \"$_a\" ] || continue\n"
+    "    [ -L \"$_a\" ] && continue\n"
+    "    install_app \"$_a\"\n"
+    "    _found=1\n"
+    "  done\n"
+    "  [ \"$_found\" = 1 ] && return 0\n"
+    "  for _p in \"$_dir\"/*.pkg \"$_dir\"/*.mpkg \"$_dir\"/*/*.pkg \"$_dir\"/*/*.mpkg; do\n"
+    "    [ -e \"$_p\" ] || continue\n"
+    "    [ -L \"$_p\" ] && continue\n"
+    "    install_pkg \"$_p\"\n"
+    "    _found=1\n"
+    "  done\n"
+    "  [ \"$_found\" = 1 ] && return 0\n"
+    "  for _sub in \"$_dir\"/*.dmg \"$_dir\"/*.zip; do\n"
+    "    [ -e \"$_sub\" ] || continue\n"
+    "    handle_file \"$_sub\"\n"
+    "    _found=1\n"
+    "  done\n"
+    "  [ \"$_found\" = 1 ] || fail \"no Mac app or package found inside $_dir\"\n"
+    "}\n"
+    "MNT_IDX=0\n"
+    "handle_file() {\n"
+    "  _x=\"${1%/}\"\n"
+    "  _low=$(printf '%s' \"$_x\" | tr '[:upper:]' '[:lower:]')\n"
+    "  case \"$_low\" in\n"
+    "    *.app)\n"
+    "      install_app \"$_x\"\n"
+    "      ;;\n"
+    "    *.pkg|*.mpkg)\n"
+    "      install_pkg \"$_x\"\n"
+    "      ;;\n"
+    "    *.dmg)\n"
+    "      stage \"Opening $(basename \"$_x\")\"\n"
+    "      MNT_IDX=$((MNT_IDX + 1))\n"
+    "      _mp=\"$WORK/mnt$MNT_IDX\"\n"
+    "      mkdir -p \"$_mp\"\n"
+    "      yes | hdiutil attach -nobrowse -readonly -noautoopen -noverify -mountpoint \"$_mp\" \"$_x\" >/dev/null 2>&1 || fail \"couldn't mount $(basename \"$_x\")\"\n"
+    "      printf '%s\\n' \"$_mp\" >> \"$MOUNTS_FILE\"\n"
+    "      handle_dir \"$_mp\"\n"
+    "      ;;\n"
+    "    *.zip)\n"
+    "      stage \"Unpacking $(basename \"$_x\")\"\n"
+    "      _out=$(mktemp -d \"$WORK/zip.XXXXXX\")\n"
+    "      ditto -x -k \"$_x\" \"$_out\" </dev/null || fail \"couldn't unpack $(basename \"$_x\")\"\n"
+    "      rm -rf \"$_out/__MACOSX\"\n"
+    "      handle_dir \"$_out\"\n"
+    "      ;;\n"
+    "    *.xip)\n"
+    "      stage \"Unpacking $(basename \"$_x\")\"\n"
+    "      _out=$(mktemp -d \"$WORK/xip.XXXXXX\")\n"
+    "      (cd \"$_out\" && xip --expand \"$_x\" </dev/null) || fail \"couldn't unpack $(basename \"$_x\")\"\n"
+    "      handle_dir \"$_out\"\n"
+    "      ;;\n"
+    "    *.tar|*.tar.gz|*.tgz|*.tar.bz2|*.tar.xz)\n"
+    "      stage \"Unpacking $(basename \"$_x\")\"\n"
+    "      _out=$(mktemp -d \"$WORK/tar.XXXXXX\")\n"
+    "      tar -xf \"$_x\" -C \"$_out\" </dev/null || fail \"couldn't unpack $(basename \"$_x\")\"\n"
+    "      handle_dir \"$_out\"\n"
+    "      ;;\n"
+    "    *)\n"
+    "      if [ -d \"$_x\" ]; then\n"
+    "        handle_dir \"$_x\"\n"
+    "      else\n"
+    "        fail \"unsupported item: $_x\"\n"
+    "      fi\n"
+    "      ;;\n"
+    "  esac\n"
+    "}\n"
+    "if [ \"$#\" -gt 0 ]; then\n"
+    "  for _arg in \"$@\"; do\n"
+    "    [ -e \"$_arg\" ] || fail \"not found: $_arg\"\n"
+    "    handle_file \"$_arg\"\n"
+    "  done\n"
+    "else\n"
+    "  SHARE_VOL=\"\"\n"
+    "  for _v in /Volumes/" HV_SHARE_ADDR "*; do\n"
+    "    [ -d \"$_v\" ] && { SHARE_VOL=\"$_v\"; break; }\n"
+    "  done\n"
+    "  if [ -z \"$SHARE_VOL\" ]; then\n"
+    "    stage 'Mounting shared folder http://" HV_SHARE_ADDR "/'\n"
+    "    osascript -e 'mount volume \"http://" HV_SHARE_ADDR "/\"' </dev/null >/dev/null 2>&1 || true\n"
+    "    sleep 1\n"
+    "    for _v in /Volumes/" HV_SHARE_ADDR "*; do\n"
+    "      [ -d \"$_v\" ] && { SHARE_VOL=\"$_v\"; break; }\n"
+    "    done\n"
+    "  fi\n"
+    "  [ -n \"$SHARE_VOL\" ] || fail \"shared folder http://" HV_SHARE_ADDR "/ is not mounted\"\n"
+    "  _any=0\n"
+    "  for _item in \"$SHARE_VOL\"/*.app \"$SHARE_VOL\"/*.dmg \"$SHARE_VOL\"/*.pkg \"$SHARE_VOL\"/*.mpkg \"$SHARE_VOL\"/*.zip; do\n"
+    "    [ -e \"$_item\" ] || continue\n"
+    "    handle_file \"$_item\"\n"
+    "    _any=1\n"
+    "  done\n"
+    "  [ \"$_any\" = 1 ] || fail \"no .app, .dmg, .pkg, or .zip found in $SHARE_VOL\"\n"
+    "fi\n"
+    "[ -s \"$INSTALLED_FILE\" ] || fail 'nothing was installed'\n"
+    "stage 'Finishing'\n"
+    "sort -u \"$INSTALLED_FILE\" | while IFS= read -r _app; do\n"
+    "  [ -d \"$_app\" ] || continue\n"
+    "  fixup_app \"$_app\"\n"
+    "  echo \"Installed: $_app\"\n"
+    "done\n";
 
 static int serve_agent(Conn *c, Request *r) {
     if (body_discard(c, r) != 0) return -1;
@@ -744,14 +1223,30 @@ static int clipboard_put(Conn *c, Request *r) {
 
 static int serve_trilith(Conn *c, Request *r) {
     const char *what = r->path + strlen("/.trilith/");
-    if (!strcmp(what, "install") && !strcmp(r->method, "GET")) {
-        if (body_discard(c, r) != 0) return -1;
-        return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", install_script, sizeof install_script - 1);
-    }
-    if ((!strcmp(what, "lighten") || !strcmp(what, "unlighten")) && !strcmp(r->method, "GET")) {
-        if (body_discard(c, r) != 0) return -1;
-        const char *s = what[0] == 'l' ? lighten_script : unlighten_script;
-        return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", s, strlen(s));
+    if (!strcmp(r->method, "GET")) {
+        const char *inst = agent_path[0] ? install_script : install_clipboard_script;
+        size_t inst_len = agent_path[0] ? sizeof install_script - 1 : sizeof install_clipboard_script - 1;
+        static const struct {
+            const char *name;
+            const char *body;
+            size_t len;
+        } scripts[] = {
+            {"lighten", lighten_script, sizeof lighten_script - 1},
+            {"unlighten", unlighten_script, sizeof unlighten_script - 1},
+            {"shrink", shrink_script, sizeof shrink_script - 1},
+            {"shrink-compact", shrink_compact_script, sizeof shrink_compact_script - 1},
+            {"install-app", install_app_script, sizeof install_app_script - 1},
+        };
+        if (!strcmp(what, "install")) {
+            if (body_discard(c, r) != 0) return -1;
+            return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", inst, inst_len);
+        }
+        for (size_t i = 0; i < sizeof scripts / sizeof scripts[0]; i++) {
+            if (!strcmp(what, scripts[i].name)) {
+                if (body_discard(c, r) != 0) return -1;
+                return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", scripts[i].body, scripts[i].len);
+            }
+        }
     }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "GET")) return clipboard_get(c, r);

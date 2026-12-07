@@ -24,6 +24,7 @@ import java.io.File
 /** Trilith session accessories: ModifierRow bar above keyboard, Details sheet, Shared Folder dialog, and Stopped card. */
 object SessionOverlay {
     private const val LIGHTEN_CMD = SharedFolder.LIGHTEN_CMD
+    private const val SHRINK_CMD = SharedFolder.SHRINK_CMD
 
     fun buildModifierRow(ctx: Context, onHideKeyboard: () -> Unit): Pair<LinearLayout, () -> Unit> {
         val bar = LinearLayout(ctx).apply {
@@ -342,12 +343,39 @@ object SessionOverlay {
         }
 
         addActionCard(
+            "Enable live clipboard sync",
+            "Focus Terminal on macOS first; installs a background LaunchAgent for automatic two-way Android <-> macOS clipboard sync.",
+            Desk.ACCENT_LIGHT
+        ) {
+            dialog.dismiss()
+            root.postDelayed({ Keys.typeSlowly(SharedFolder.CLIPBOARD_AGENT_CMD) }, 350L)
+        }
+
+        addActionCard(
+            "Install apps from shared folder",
+            "Focus Terminal on macOS first; mounts http://10.0.2.4/ and installs .dmg, .pkg, .zip, or .app bundles with Gatekeeper and signature fixups.",
+            Desk.ACCENT_LIGHT
+        ) {
+            dialog.dismiss()
+            root.postDelayed({ Keys.typeSlowly(SharedFolder.INSTALL_APP_CMD) }, 350L)
+        }
+
+        addActionCard(
             "Type Lighter macOS command",
-            "Focus Terminal on macOS first; swaps the video wallpaper for a still one and turns off animations and the screen saver. Cuts lag and heat.",
+            "Focus Terminal on macOS first; swaps the video wallpaper for a still one, trims idle background daemons, and reduces Spotlight/logging overhead to cut lag and heat.",
             Desk.ACCENT_LIGHT
         ) {
             dialog.dismiss()
             root.postDelayed({ Keys.typeSlowly(LIGHTEN_CMD) }, 350L)
+        }
+
+        addActionCard(
+            "Reclaim macOS disk space",
+            "Focus Terminal on macOS first; removes install leftovers, heavy AI/Siri assets, old logs, and local snapshots to free storage (use /.trilith/shrink-compact for full sparse compaction).",
+            Desk.ACCENT_LIGHT
+        ) {
+            dialog.dismiss()
+            root.postDelayed({ Keys.typeSlowly(SHRINK_CMD) }, 350L)
         }
 
         root.addView(TextView(ctx).apply {

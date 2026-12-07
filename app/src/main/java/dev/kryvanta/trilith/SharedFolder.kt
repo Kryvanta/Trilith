@@ -13,7 +13,11 @@ import java.util.UUID
 object SharedFolder {
     const val WEBDAV_URL = "http://10.0.2.4/"
     const val MOUNT_CMD = "osascript -e 'mount volume \"http://10.0.2.4/\"'\n"
+    const val CLIPBOARD_AGENT_CMD = "curl -s http://10.0.2.4/.trilith/install | sh\n"
+    const val INSTALL_APP_CMD = "curl -s http://10.0.2.4/.trilith/install-app | sh\n"
     const val LIGHTEN_CMD = "curl -s http://10.0.2.4/.trilith/lighten | sh\n"
+    const val SHRINK_CMD = "curl -s http://10.0.2.4/.trilith/shrink | sh\n"
+    const val SHRINK_COMPACT_CMD = "curl -s http://10.0.2.4/.trilith/shrink-compact | sh\n"
 
     data class Entry(
         val file: File,
