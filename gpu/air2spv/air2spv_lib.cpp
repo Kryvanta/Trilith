@@ -296,6 +296,41 @@ bool splitFma(std::vector<uint32_t> &w) {
     return true;
 }
 
+/* Fragment shaders writing BuiltIn FragDepth (22) require OpExecutionMode DepthReplacing (12). */
+bool ensureFragDepthMode(std::vector<uint32_t> &w) {
+    uint32_t head[5];
+    std::vector<SpvInst> ins;
+    if (!splitSpirv(w, head, ins)) return false;
+    constexpr uint32_t OP_ENTRY_POINT = 15, OP_EXECUTION_MODE = 16, OP_DECORATE = 71;
+    constexpr uint32_t EXEC_FRAGMENT = 4, MODE_DEPTH_REPLACING = 12, DEC_BUILTIN = 11, BI_FRAG_DEPTH = 22;
+
+    bool hasFragDepth = false;
+    for (const auto &x : ins) {
+        if ((x[0] & 0xffffu) == OP_DECORATE && x.size() >= 4 && x[2] == DEC_BUILTIN && x[3] == BI_FRAG_DEPTH) {
+            hasFragDepth = true;
+            break;
+        }
+    }
+    if (!hasFragDepth) return true;
+
+    uint32_t entry = 0;
+    size_t lastEp = ins.size();
+    for (size_t j = 0; j < ins.size(); j++) {
+        if ((ins[j][0] & 0xffffu) == OP_ENTRY_POINT && ins[j].size() >= 4) {
+            lastEp = j;
+            if (ins[j][1] == EXEC_FRAGMENT) entry = ins[j][2];
+        }
+    }
+    if (!entry || lastEp == ins.size()) return true;
+    for (const auto &x : ins) {
+        if ((x[0] & 0xffffu) == OP_EXECUTION_MODE && x.size() >= 3 && x[1] == entry && x[2] == MODE_DEPTH_REPLACING)
+            return true;
+    }
+    ins.insert(ins.begin() + lastEp + 1, {(3u << 16) | OP_EXECUTION_MODE, entry, MODE_DEPTH_REPLACING});
+    flattenSpirv(head, ins, w);
+    return true;
+}
+
 /* What the LLVM in the build bundle writes and Adreno's compiler fails a pipeline on (CoreAnimation's uber shader:
    the backdrop fill and its gamma were never drawn), which the SPIRV-Tools in the bundle does not fold:
    "not c" as OpLogicalNotEqual c, true (176 of them) becomes OpLogicalNot c, and the structurizer's
@@ -494,7 +529,7 @@ int trilith_air2spv_compile(const uint8_t *mtlb, size_t mtlb_len, const char *sp
         }
     }
 
-    if (!splitFma(spv) || !applyWorkgroupSpec(spv) || !applySignedOffsets(spv) || !validateSpirv(spv, valErr)) {
+    if (!splitFma(spv) || !ensureFragDepthMode(spv) || !applyWorkgroupSpec(spv) || !applySignedOffsets(spv) || !validateSpirv(spv, valErr)) {
         setErr(err_buf, err_cap, "SPIRV post-pass validate: " + valErr);
         return 1;
     }

@@ -61,10 +61,12 @@ enum class Stage { Vertex, Fragment, Kernel };
 
 // SPIR-V numbers the backend reads from spirv.Decorations.
 enum { DecBuiltIn = 11, DecNoPerspective = 13, DecFlat = 14, DecCentroid = 16, DecSample = 17, DecLocation = 30 };
-enum { BIPosition = 0, BIPointSize = 1, BIFragCoord = 15, BIPointCoord = 16, BIFrontFacing = 17, BISampleId = 18,
+enum { BIPosition = 0, BIPointSize = 1, BIPrimitiveId = 7, BILayer = 9, BIViewportIndex = 10, BIFragCoord = 15,
+       BIPointCoord = 16, BIFrontFacing = 17, BISampleId = 18, BIFragDepth = 22, BINumWorkgroups = 24,
        BIWorkgroupSize = 25, BIWorkgroupId = 26, BILocalInvocationId = 27, BIGlobalInvocationId = 28,
-       BILocalInvocationIndex = 29, BIVertexIndex = 42, BIInstanceIndex = 43, BISubgroupSize = 36,
-       BISubgroupLocalInvocationId = 41, BISubgroupId = 40 };
+       BILocalInvocationIndex = 29, BISubgroupSize = 36, BINumSubgroups = 38, BISubgroupId = 40,
+       BISubgroupLocalInvocationId = 41, BIVertexIndex = 42, BIInstanceIndex = 43,
+       BIBaseVertex = 4424, BIBaseInstance = 4425 };
 // LLVM SPIR-V address spaces.
 enum { ASInput = 7, ASOutput = 8, ASStorageBuffer = 11 };
 
@@ -157,6 +159,7 @@ struct Translator {
 
     // ---- Interface variables ----
     GlobalVariable *interfaceVar(StringRef name, Type *t, unsigned as, ArrayRef<std::pair<int, int>> decorations) {
+        if (GlobalVariable *existing = M.getGlobalVariable(name, true)) return existing;
         auto *g = new GlobalVariable(M, t, as == ASInput, GlobalValue::ExternalLinkage, nullptr, name, nullptr,
                                      GlobalValue::GeneralDynamicTLSModel, as, as == ASInput);
         g->setVisibility(GlobalValue::HiddenVisibility);
@@ -312,11 +315,14 @@ struct Translator {
             storeWord(b, B.CreateAdd(off, B.getInt32(4)), B.CreateTrunc(B.CreateLShr(x, 32), I32));
             return;
         }
-        if (bits == 16 || bits == 8) { /* read, merge, write: not atomic, which these shaders never need */
+        if (bits == 16 || bits == 8 || t->isIntegerTy(1)) { /* read, merge, write: not atomic, which these shaders never need */
+            unsigned storeBits = t->isIntegerTy(1) ? 8 : bits;
             Value *w = loadWord(b, off);
             Value *shift = B.CreateShl(B.CreateAnd(off, 3), 3);
-            Value *mask = B.CreateShl(B.getInt32(bits == 16 ? 0xffff : 0xff), shift);
-            Value *n = B.CreateShl(B.CreateZExt(B.CreateBitCast(v, IntegerType::get(C, bits)), I32), shift);
+            Value *mask = B.CreateShl(B.getInt32(storeBits == 16 ? 0xffff : 0xff), shift);
+            Value *raw = t->isIntegerTy(1) ? B.CreateZExt(v, I32)
+                                           : B.CreateZExt(B.CreateBitCast(v, IntegerType::get(C, storeBits)), I32);
+            Value *n = B.CreateShl(raw, shift);
             storeWord(b, off, B.CreateOr(B.CreateAnd(w, B.CreateNot(mask)), n));
             return;
         }
@@ -484,21 +490,56 @@ struct Translator {
     }
 
     bool lowerTexture(CallInst *call, StringRef name) {
-        if (name == "air.get_width_texture_2d" || name == "air.get_height_texture_2d") {
+        bool qWidth = name.starts_with("air.get_width_texture_");
+        bool qHeight = name.starts_with("air.get_height_texture_");
+        bool qDepth = name.starts_with("air.get_depth_texture_");
+        bool qArray = name.starts_with("air.get_array_size_texture_");
+        bool qMips = name.starts_with("air.get_num_mip_levels_texture_");
+        if (qWidth || qHeight || qDepth || qArray || qMips) {
             Value *img = imageOf(call->getArgOperand(0));
             if (!img) return true;
             Type *it = img->getType();
             auto *ext = cast<TargetExtType>(it);
+            unsigned dim = ext->getIntParameter(0);
+            bool arrayed = ext->getIntParameter(2) == 1;
+            bool ms = ext->getIntParameter(3) == 1;
             bool isStorage = ext->getIntParameter(4) == 2;
-            Value *dims;
-            if (isStorage) {
-                Function *f = Intrinsic::getOrInsertDeclaration(&M, Intrinsic::spv_resource_getdimensions_xy, {it});
-                dims = B.CreateCall(f, {img});
+            unsigned comp = (dim == 0 ? 1 : dim == 2 ? 3 : 2) + (arrayed ? 1 : 0);
+            Value *res;
+            if (qMips && (isStorage || ms)) {
+                res = B.getInt32(1);
+            } else if (qArray && !arrayed) {
+                res = B.getInt32(1);
+            } else if (qDepth && dim != 2) {
+                res = B.getInt32(1);
+            } else if (qHeight && dim == 0) {
+                res = B.getInt32(1);
             } else {
-                Function *f = Intrinsic::getOrInsertDeclaration(&M, Intrinsic::spv_resource_getdimensions_levels_xy, {it});
-                dims = B.CreateCall(f, {img, B.CreateZExtOrTrunc(call->getArgOperand(1), I32)});
+                Value *dims;
+                if (isStorage) {
+                    Intrinsic::ID id = comp == 1 ? Intrinsic::spv_resource_getdimensions_x
+                                     : comp == 2 ? Intrinsic::spv_resource_getdimensions_xy
+                                                 : Intrinsic::spv_resource_getdimensions_xyz;
+                    dims = B.CreateCall(Intrinsic::getOrInsertDeclaration(&M, id, {it}), {img});
+                } else if (ms) {
+                    Intrinsic::ID id = comp <= 2 ? Intrinsic::spv_resource_getdimensions_ms_xy
+                                                 : Intrinsic::spv_resource_getdimensions_ms_xyz;
+                    dims = B.CreateCall(Intrinsic::getOrInsertDeclaration(&M, id, {it}), {img});
+                } else {
+                    Intrinsic::ID id = comp == 1 ? Intrinsic::spv_resource_getdimensions_levels_x
+                                     : comp == 2 ? Intrinsic::spv_resource_getdimensions_levels_xy
+                                                 : Intrinsic::spv_resource_getdimensions_levels_xyz;
+                    Value *lod = (!qMips && !qArray && call->arg_size() >= 2)
+                                     ? B.CreateZExtOrTrunc(call->getArgOperand(1), I32)
+                                     : B.getInt32(0);
+                    dims = B.CreateCall(Intrinsic::getOrInsertDeclaration(&M, id, {it}), {img, lod});
+                }
+                unsigned lane = qWidth ? 0 : qHeight ? 1 : qDepth ? 2 : qArray ? (dim == 0 ? 1 : 2) : comp;
+                if (!dims->getType()->isVectorTy()) res = dims;
+                else if (lane < cast<FixedVectorType>(dims->getType())->getNumElements())
+                    res = B.CreateExtractElement(dims, (uint64_t)lane);
+                else res = B.getInt32(1);
             }
-            Value *res = B.CreateExtractElement(dims, (uint64_t)(name.contains("height") ? 1 : 0));
             if (res->getType() != call->getType()) res = B.CreateZExtOrTrunc(res, call->getType());
             call->replaceAllUsesWith(res);
             return true;
@@ -568,7 +609,15 @@ struct Translator {
             return true;
         }
         if (read) { /* (texture, coord, [layer], lod, access): a fetch */
-            Value *coord = B.CreateZExt(call->getArgOperand(1), FixedVectorType::get(I32, cast<FixedVectorType>(call->getArgOperand(1)->getType())->getNumElements()));
+            Value *coordIn = call->getArgOperand(1);
+            unsigned n = coordIn->getType()->isVectorTy() ? cast<FixedVectorType>(coordIn->getType())->getNumElements() : 1;
+            Value *coord = coordIn->getType()->isVectorTy() ? B.CreateZExt(coordIn, FixedVectorType::get(I32, n)) : B.CreateZExt(coordIn, I32);
+            if (arrayed) {
+                Value *c = PoisonValue::get(FixedVectorType::get(I32, n + 1));
+                for (unsigned i = 0; i < n; i++)
+                    c = B.CreateInsertElement(c, n == 1 && !coord->getType()->isVectorTy() ? coord : B.CreateExtractElement(coord, i), i);
+                coord = B.CreateInsertElement(c, B.CreateZExt(call->getArgOperand(2), I32), n);
+            }
             Value *lodv = B.CreateZExt(call->getArgOperand(arrayed ? 3 : 2), I32);
             FunctionCallee f = spv("resource.load.level", v4, {it, coord->getType(), I32, coord->getType()}, {v4, it, coord->getType(), I32, coord->getType()});
             replaceSampleResult(call, B.CreateCall(f, {img, coord, lodv, Constant::getNullValue(coord->getType())}));
@@ -630,20 +679,63 @@ struct Translator {
         if ((sgn || uns) && t->isIntOrIntVectorTy() && (op == "max" || op == "min")) {
             Intrinsic::ID id = op == "max" ? (sgn ? Intrinsic::smax : Intrinsic::umax) : (sgn ? Intrinsic::smin : Intrinsic::umin);
             r = intrinsic(id, {a(0), a(1)}, t);
+        } else if ((sgn || uns) && t->isIntOrIntVectorTy() && (op == "max3" || op == "min3")) {
+            Intrinsic::ID id = op == "max3" ? (sgn ? Intrinsic::smax : Intrinsic::umax) : (sgn ? Intrinsic::smin : Intrinsic::umin);
+            r = intrinsic(id, {intrinsic(id, {a(0), a(1)}, t), a(2)}, t);
+        } else if ((sgn || uns) && t->isIntOrIntVectorTy() && op == "median3") {
+            Intrinsic::ID idMax = sgn ? Intrinsic::smax : Intrinsic::umax;
+            Intrinsic::ID idMin = sgn ? Intrinsic::smin : Intrinsic::umin;
+            Value *abMin = intrinsic(idMin, {a(0), a(1)}, t);
+            Value *abMax = intrinsic(idMax, {a(0), a(1)}, t);
+            r = intrinsic(idMax, {abMin, intrinsic(idMin, {abMax, a(2)}, t)}, t);
         } else if ((sgn || uns) && t->isIntOrIntVectorTy() && op == "clamp") {
             r = intrinsic(sgn ? Intrinsic::smin : Intrinsic::umin, {intrinsic(sgn ? Intrinsic::smax : Intrinsic::umax, {a(0), a(1)}, t), a(2)}, t);
         } else if (sgn && t->isIntOrIntVectorTy() && op == "abs") {
             r = B.CreateCall(Intrinsic::getOrInsertDeclaration(&M, Intrinsic::abs, {t}), {a(0), B.getFalse()});
+        } else if (t->isIntOrIntVectorTy() && (op == "clz" || op == "ctz")) {
+            Intrinsic::ID id = op == "clz" ? Intrinsic::ctlz : Intrinsic::cttz;
+            r = B.CreateCall(Intrinsic::getOrInsertDeclaration(&M, id, {t}), {a(0), B.getFalse()});
+        } else if (t->isIntOrIntVectorTy() && op == "popcount") {
+            r = intrinsic(Intrinsic::ctpop, {a(0)}, t);
+        } else if (t->isIntOrIntVectorTy() && op == "reverse_bits") {
+            r = intrinsic(Intrinsic::bitreverse, {a(0)}, t);
         } else
         if (op == "fmax" || op == "fmin") r = intrinsic(op == "fmax" ? Intrinsic::maxnum : Intrinsic::minnum, {a(0), a(1)}, t);
         else if (op == "fmax3") r = intrinsic(Intrinsic::maxnum, {intrinsic(Intrinsic::maxnum, {a(0), a(1)}, t), a(2)}, t);
         else if (op == "fmin3") r = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::minnum, {a(0), a(1)}, t), a(2)}, t);
+        else if (op == "fmedian3") {
+            Value *abMin = intrinsic(Intrinsic::minnum, {a(0), a(1)}, t);
+            Value *abMax = intrinsic(Intrinsic::maxnum, {a(0), a(1)}, t);
+            r = intrinsic(Intrinsic::maxnum, {abMin, intrinsic(Intrinsic::minnum, {abMax, a(2)}, t)}, t);
+        }
         else if (op == "saturate") r = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::maxnum, {a(0), vecSplat(a(0), 0)}, t), vecSplat(a(0), 1)}, t);
         else if (op == "clamp") r = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::maxnum, {a(0), a(1)}, t), a(2)}, t);
         else if (op == "sqrt") r = intrinsic(Intrinsic::sqrt, {a(0)}, t);
         else if (op == "rsqrt") r = B.CreateFDiv(vecSplat(a(0), 1), intrinsic(Intrinsic::sqrt, {a(0)}, t));
         else if (op == "fabs") r = intrinsic(Intrinsic::fabs, {a(0)}, t);
         else if (op == "fma") r = intrinsic(Intrinsic::fma, {a(0), a(1), a(2)}, t);
+        else if (op == "copysign") {
+            unsigned bits = t->getScalarSizeInBits();
+            Type *it = IntegerType::get(C, bits);
+            if (auto *vt = dyn_cast<FixedVectorType>(t)) it = FixedVectorType::get(it, vt->getNumElements());
+            Constant *sign = ConstantInt::get(it, APInt::getSignMask(bits));
+            Value *va = B.CreateBitCast(a(0), it), *vs = B.CreateBitCast(a(1), it);
+            r = B.CreateBitCast(B.CreateOr(B.CreateAnd(va, B.CreateNot(sign)), B.CreateAnd(vs, sign)), t);
+        }
+        else if (op == "fmod") {
+            Value *q = intrinsic(Intrinsic::trunc, {B.CreateFDiv(a(0), a(1))}, t);
+            r = B.CreateFSub(a(0), B.CreateFMul(a(1), q));
+        }
+        else if (op == "step") {
+            Value *lt = B.CreateFCmpOLT(a(1), a(0));
+            r = B.CreateSelect(lt, vecSplat(a(1), 0.0), vecSplat(a(1), 1.0));
+        }
+        else if (op == "smoothstep") {
+            Value *u = B.CreateFDiv(B.CreateFSub(a(2), a(0)), B.CreateFSub(a(1), a(0)));
+            Value *tc = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::maxnum, {u, vecSplat(a(2), 0.0)}, t), vecSplat(a(2), 1.0)}, t);
+            Value *threeMinusTwoT = B.CreateFSub(vecSplat(a(2), 3.0), B.CreateFMul(vecSplat(a(2), 2.0), tc));
+            r = B.CreateFMul(B.CreateFMul(tc, tc), threeMinusTwoT);
+        }
         else if (op == "floor") r = intrinsic(Intrinsic::floor, {a(0)}, t);
         else if (op == "ceil") r = intrinsic(Intrinsic::ceil, {a(0)}, t);
         else if (op == "trunc") r = intrinsic(Intrinsic::trunc, {a(0)}, t);
@@ -672,10 +764,29 @@ struct Translator {
         }
         else if (op == "exp") r = intrinsic(Intrinsic::exp, {a(0)}, t);
         else if (op == "exp2") r = intrinsic(Intrinsic::exp2, {a(0)}, t);
+        else if (op == "exp10") r = intrinsic(Intrinsic::exp2, {B.CreateFMul(a(0), vecSplat(a(0), 3.3219280948873623))}, t);
         else if (op == "log") r = intrinsic(Intrinsic::log, {a(0)}, t);
         else if (op == "log2") r = intrinsic(Intrinsic::log2, {a(0)}, t);
+        else if (op == "log10") r = B.CreateFMul(intrinsic(Intrinsic::log2, {a(0)}, t), vecSplat(a(0), 0.3010299956639812));
         else if (op == "sin") r = intrinsic(Intrinsic::sin, {a(0)}, t);
         else if (op == "cos") r = intrinsic(Intrinsic::cos, {a(0)}, t);
+        else if (op == "tan") r = intrinsic(Intrinsic::tan, {a(0)}, t);
+        else if (op == "asin") r = intrinsic(Intrinsic::asin, {a(0)}, t);
+        else if (op == "acos") r = intrinsic(Intrinsic::acos, {a(0)}, t);
+        else if (op == "atan") r = intrinsic(Intrinsic::atan, {a(0)}, t);
+        else if (op == "sinh") r = intrinsic(Intrinsic::sinh, {a(0)}, t);
+        else if (op == "cosh") r = intrinsic(Intrinsic::cosh, {a(0)}, t);
+        else if (op == "tanh") r = intrinsic(Intrinsic::tanh, {a(0)}, t);
+        else if (op == "asinh") {
+            Value *x = a(0);
+            r = intrinsic(Intrinsic::log, {B.CreateFAdd(x, intrinsic(Intrinsic::sqrt, {B.CreateFAdd(B.CreateFMul(x, x), vecSplat(x, 1.0))}, t))}, t);
+        } else if (op == "acosh") {
+            Value *x = a(0);
+            r = intrinsic(Intrinsic::log, {B.CreateFAdd(x, intrinsic(Intrinsic::sqrt, {B.CreateFSub(B.CreateFMul(x, x), vecSplat(x, 1.0))}, t))}, t);
+        } else if (op == "atanh") {
+            Value *x = a(0), *one = vecSplat(x, 1.0);
+            r = B.CreateFMul(vecSplat(x, 0.5), intrinsic(Intrinsic::log, {B.CreateFDiv(B.CreateFAdd(one, x), B.CreateFSub(one, x))}, t));
+        }
         else if (op == "sincos") {
             Type *st = a(0)->getType();
             Value *s = intrinsic(Intrinsic::sin, {a(0)}, st);
@@ -699,6 +810,77 @@ struct Translator {
         else if (op == "dot") {
             FunctionCallee f = spv("fdot", t, {a(0)->getType(), a(1)->getType()}, {a(0)->getType()});
             r = B.CreateCall(f, {a(0), a(1)});
+        } else if (op == "length") {
+            Value *x = a(0);
+            if (!x->getType()->isVectorTy()) r = intrinsic(Intrinsic::fabs, {x}, t);
+            else {
+                FunctionCallee f = spv("fdot", t, {x->getType(), x->getType()}, {x->getType()});
+                r = intrinsic(Intrinsic::sqrt, {B.CreateCall(f, {x, x})}, t);
+            }
+        } else if (op == "distance") {
+            Value *d = B.CreateFSub(a(0), a(1));
+            if (!d->getType()->isVectorTy()) r = intrinsic(Intrinsic::fabs, {d}, t);
+            else {
+                FunctionCallee f = spv("fdot", t, {d->getType(), d->getType()}, {d->getType()});
+                r = intrinsic(Intrinsic::sqrt, {B.CreateCall(f, {d, d})}, t);
+            }
+        } else if (op == "normalize") {
+            Value *x = a(0);
+            if (!x->getType()->isVectorTy()) {
+                r = B.CreateFDiv(x, intrinsic(Intrinsic::fabs, {x}, t));
+            } else {
+                auto *vt = cast<FixedVectorType>(t);
+                Type *st = vt->getElementType();
+                FunctionCallee f = spv("fdot", st, {t, t}, {t});
+                Value *len = intrinsic(Intrinsic::sqrt, {B.CreateCall(f, {x, x})}, st);
+                r = B.CreateFDiv(x, B.CreateVectorSplat(vt->getNumElements(), len));
+            }
+        } else if (op == "cross") {
+            Value *va = a(0), *vb = a(1);
+            if (auto *vt = dyn_cast<FixedVectorType>(t); vt && vt->getNumElements() == 3) {
+                Value *a_yzx = B.CreateShuffleVector(va, {1, 2, 0}), *b_zxy = B.CreateShuffleVector(vb, {2, 0, 1});
+                Value *a_zxy = B.CreateShuffleVector(va, {2, 0, 1}), *b_yzx = B.CreateShuffleVector(vb, {1, 2, 0});
+                r = B.CreateFSub(B.CreateFMul(a_yzx, b_zxy), B.CreateFMul(a_zxy, b_yzx));
+            } else {
+                return false;
+            }
+        } else if (op == "reflect") {
+            Value *vi = a(0), *vn = a(1);
+            if (!t->isVectorTy()) {
+                Value *d = B.CreateFMul(vn, vi);
+                r = B.CreateFSub(vi, B.CreateFMul(ConstantFP::get(t, 2.0), B.CreateFMul(d, vn)));
+            } else {
+                auto *vt = cast<FixedVectorType>(t);
+                Type *st = vt->getElementType();
+                FunctionCallee f = spv("fdot", st, {t, t}, {t});
+                Value *d = B.CreateVectorSplat(vt->getNumElements(), B.CreateCall(f, {vn, vi}));
+                r = B.CreateFSub(vi, B.CreateFMul(vecSplat(vi, 2.0), B.CreateFMul(d, vn)));
+            }
+        } else if (op == "isnan" || op == "isinf" || op == "isfinite" || op == "signbit") {
+            Value *x = a(0);
+            unsigned bits = x->getType()->getScalarSizeInBits();
+            if (op == "isnan") {
+                Value *cond = B.CreateFCmpUNO(x, x);
+                r = t == cond->getType() ? cond : B.CreateZExt(cond, t);
+            } else if (bits == 16 || bits == 32) {
+                Type *it = IntegerType::get(C, bits);
+                if (auto *vt = dyn_cast<FixedVectorType>(x->getType())) it = FixedVectorType::get(it, vt->getNumElements());
+                Value *xi = B.CreateBitCast(x, it);
+                uint64_t expMask = bits == 32 ? 0x7f800000u : 0x7c00u;
+                uint64_t absMask = bits == 32 ? 0x7fffffffu : 0x7fffu;
+                uint64_t sgnMask = bits == 32 ? 0x80000000u : 0x8000u;
+                Value *cond;
+                if (op == "signbit") {
+                    cond = B.CreateICmpNE(B.CreateAnd(xi, ConstantInt::get(it, sgnMask)), ConstantInt::get(it, 0));
+                } else if (op == "isinf") {
+                    cond = B.CreateICmpEQ(B.CreateAnd(xi, ConstantInt::get(it, absMask)), ConstantInt::get(it, expMask));
+                } else {
+                    cond = B.CreateICmpNE(B.CreateAnd(xi, ConstantInt::get(it, expMask)), ConstantInt::get(it, expMask));
+                }
+                r = t == cond->getType() ? cond : B.CreateZExt(cond, t);
+            } else {
+                return false;
+            }
         } else if (op == "fwidth" || op == "dfdx" || op == "dfdy") {
             StringRef s = op == "fwidth" ? "fwidth" : op == "dfdx" ? "ddx" : "ddy";
             Value *x = a(0), *wide = x;
@@ -723,24 +905,48 @@ struct Translator {
                 r = B.CreateICmpNE(B.CreateFPToUI(x, wide), Constant::getNullValue(wide));
             } else if (from == 'f') r = to == 's' ? B.CreateFPToSI(x, t) : B.CreateFPToUI(x, t);
             else r = to == 's' ? B.CreateSExtOrTrunc(x, t) : B.CreateZExtOrTrunc(x, t);
-        } else if (op == "unpack") { /* unpack.unorm4x8: a word into four 0..1 values */
+        } else if (op == "unpack") { /* unpack.{unorm4x8,snorm4x8,unorm2x16,snorm2x16} */
             Value *w = a(0);
             Type *et = cast<FixedVectorType>(t)->getElementType();
+            bool isSnorm = name.contains("snorm");
+            bool is2x16 = name.contains("2x16");
+            unsigned lanes = is2x16 ? 2 : 4;
+            unsigned laneBits = is2x16 ? 16 : 8;
+            uint32_t laneMask = is2x16 ? 0xffffu : 0xffu;
+            double scale = isSnorm ? (is2x16 ? 32767.0 : 127.0) : (is2x16 ? 65535.0 : 255.0);
             Value *v = PoisonValue::get(t);
-            for (int i = 0; i < 4; i++) {
-                Value *byte = B.CreateAnd(B.CreateLShr(w, 8 * i), 0xff);
-                v = B.CreateInsertElement(v, B.CreateFDiv(B.CreateUIToFP(byte, et), ConstantFP::get(et, 255.0)), i);
+            for (unsigned i = 0; i < lanes; i++) {
+                Value *elem;
+                if (isSnorm) {
+                    unsigned topShift = 32 - laneBits;
+                    Value *shifted = B.CreateShl(w, topShift - laneBits * i);
+                    Value *sext = B.CreateAShr(shifted, topShift);
+                    Value *f = B.CreateFDiv(B.CreateSIToFP(sext, et), ConstantFP::get(et, scale));
+                    elem = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::maxnum, {f, ConstantFP::get(et, -1.0)}, et), ConstantFP::get(et, 1.0)}, et);
+                } else {
+                    Value *u = B.CreateAnd(B.CreateLShr(w, laneBits * i), laneMask);
+                    elem = B.CreateFDiv(B.CreateUIToFP(u, et), ConstantFP::get(et, scale));
+                }
+                v = B.CreateInsertElement(v, elem, i);
             }
             r = v;
-        } else if (op == "pack") { /* pack.unorm4x8 */
+        } else if (op == "pack") { /* pack.{unorm4x8,snorm4x8,unorm2x16,snorm2x16} */
             Value *x = a(0);
             Type *et = cast<FixedVectorType>(x->getType())->getElementType();
+            bool isSnorm = name.contains("snorm");
+            bool is2x16 = name.contains("2x16");
+            unsigned lanes = is2x16 ? 2 : 4;
+            unsigned laneBits = is2x16 ? 16 : 8;
+            uint32_t laneMask = is2x16 ? 0xffffu : 0xffu;
+            double lo = isSnorm ? -1.0 : 0.0;
+            double scale = isSnorm ? (is2x16 ? 32767.0 : 127.0) : (is2x16 ? 65535.0 : 255.0);
             Value *w = B.getInt32(0);
-            for (int i = 0; i < 4; i++) {
+            for (unsigned i = 0; i < lanes; i++) {
                 Value *c = B.CreateExtractElement(x, i);
-                c = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::maxnum, {c, ConstantFP::get(et, 0)}, et), ConstantFP::get(et, 1)}, et);
-                Value *byte = B.CreateFPToUI(intrinsic(Intrinsic::round, {B.CreateFMul(c, ConstantFP::get(et, 255.0))}, et), I32);
-                w = B.CreateOr(w, B.CreateShl(byte, 8 * i));
+                c = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::maxnum, {c, ConstantFP::get(et, lo)}, et), ConstantFP::get(et, 1.0)}, et);
+                Value *scaled = intrinsic(Intrinsic::round, {B.CreateFMul(c, ConstantFP::get(et, scale))}, et);
+                Value *bitsVal = isSnorm ? B.CreateAnd(B.CreateFPToSI(scaled, I32), laneMask) : B.CreateFPToUI(scaled, I32);
+                w = B.CreateOr(w, B.CreateShl(bitsVal, laneBits * i));
             }
             r = w;
         } else {
@@ -805,6 +1011,9 @@ struct Translator {
             if (name == "air.discard_fragment") {
                 B.CreateCall(Intrinsic::getOrInsertDeclaration(&M, Intrinsic::spv_discard));
                 c->eraseFromParent();
+            } else if (name.starts_with("air.wg.barrier")) {
+                B.CreateCall(Intrinsic::getOrInsertDeclaration(&M, Intrinsic::spv_all_memory_barrier_with_group_sync));
+                c->eraseFromParent();
             } else if (lowerTexture(c, name) || lowerMath(c, name)) {
                 if (c->use_empty()) c->eraseFromParent();
                 else { c->replaceAllUsesWith(PoisonValue::get(c->getType())); c->eraseFromParent(); }
@@ -862,7 +1071,8 @@ struct Translator {
             Value *repl = nullptr;
             auto builtin = [&](int bi, Type *t, StringRef name) {
                 /* The compute ids are uint3 in Vulkan; Metal lets a kernel take them as uint, uint2 or ushort2. */
-                if (bi == BIGlobalInvocationId || bi == BIWorkgroupId || bi == BILocalInvocationId) {
+                if (bi == BIGlobalInvocationId || bi == BIWorkgroupId || bi == BILocalInvocationId ||
+                    bi == BIWorkgroupSize || bi == BINumWorkgroups) {
                     Type *v3 = FixedVectorType::get(B.getInt32Ty(), 3);
                     GlobalVariable *g = interfaceVar(name, v3, ASInput, {{DecBuiltIn, bi}});
                     Value *all = B.CreateLoad(v3, g);
@@ -946,15 +1156,29 @@ struct Translator {
             } else if (kind == "air.position") repl = fragCoord();
             else if (kind == "air.vertex_id") repl = builtin(BIVertexIndex, arg->getType(), "vertex_index");
             else if (kind == "air.instance_id") repl = builtin(BIInstanceIndex, arg->getType(), "instance_index");
+            else if (kind == "air.base_vertex") repl = builtin(BIBaseVertex, arg->getType(), "base_vertex");
+            else if (kind == "air.base_instance") repl = builtin(BIBaseInstance, arg->getType(), "base_instance");
+            else if (kind == "air.primitive_id") repl = builtin(BIPrimitiveId, arg->getType(), "primitive_id");
+            else if (kind == "air.render_target_array_index") repl = builtin(BILayer, arg->getType(), "layer");
+            else if (kind == "air.viewport_array_index") repl = builtin(BIViewportIndex, arg->getType(), "viewport_index");
             else if (kind == "air.front_facing") repl = builtin(BIFrontFacing, arg->getType(), "front_facing");
             else if (kind == "air.point_coord") repl = builtin(BIPointCoord, arg->getType(), "point_coord");
             else if (kind == "air.sample_id") repl = builtin(BISampleId, arg->getType(), "sample_id");
             else if (kind == "air.thread_position_in_grid") repl = builtin(BIGlobalInvocationId, arg->getType(), "global_id");
             else if (kind == "air.threadgroup_position_in_grid") repl = builtin(BIWorkgroupId, arg->getType(), "group_id");
             else if (kind == "air.thread_position_in_threadgroup") repl = builtin(BILocalInvocationId, arg->getType(), "local_id");
+            else if (kind == "air.threads_per_threadgroup") repl = builtin(BIWorkgroupSize, arg->getType(), "workgroup_size");
+            else if (kind == "air.threadgroups_per_grid") repl = builtin(BINumWorkgroups, arg->getType(), "num_workgroups");
+            else if (kind == "air.threads_per_grid") {
+                Value *ng = builtin(BINumWorkgroups, arg->getType(), "num_workgroups");
+                Value *wg = builtin(BIWorkgroupSize, arg->getType(), "workgroup_size");
+                repl = B.CreateMul(ng, wg);
+            }
             else if (kind == "air.thread_index_in_threadgroup") repl = builtin(BILocalInvocationIndex, arg->getType(), "local_index");
             else if (kind == "air.thread_index_in_simdgroup") repl = builtin(BISubgroupLocalInvocationId, arg->getType(), "simd_lane");
+            else if (kind == "air.threads_per_simdgroup") repl = builtin(BISubgroupSize, arg->getType(), "simd_size");
             else if (kind == "air.simdgroup_index_in_threadgroup") repl = builtin(BISubgroupId, arg->getType(), "simd_group");
+            else if (kind == "air.simdgroups_per_threadgroup") repl = builtin(BINumSubgroups, arg->getType(), "num_subgroups");
             else problem("argument kind " + kind + " (" + an + ")");
             if (repl) {
                 // A vector builtin read where Metal takes fewer components (uint2 position in grid, ...).
@@ -986,6 +1210,8 @@ struct Translator {
                     g = interfaceVar("position", it, ASOutput, {{DecBuiltIn, BIPosition}});
                 } else if (kind == "air.point_size") {
                     g = interfaceVar("point_size", it, ASOutput, {{DecBuiltIn, BIPointSize}});
+                } else if (kind == "air.depth") {
+                    g = interfaceVar("frag_depth", it, ASOutput, {{DecBuiltIn, BIFragDepth}});
                 } else if (kind == "air.vertex_output") {
                     std::string vname = mdString(o, 1);
                     int loc = locationFor(vname);
