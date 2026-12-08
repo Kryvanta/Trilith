@@ -966,8 +966,7 @@ void hv_pvg_lite_set_display_state(HvPvgLite *p, const void *in, size_t len) {
     if (metal) hv_pvg_metal_set_display_state(metal, in, len);
 }
 
-/* Debugging (the Mac runner's devstate): each channel's ring and stamps, to tell work never taken from work never
-   finished. */
+/* Dump each PVG channel's ring and stamp state for debugging. */
 void hv_pvg_lite_debug(HvPvgLite *p, FILE *f) {
     if (!p) return;
     uint64_t root = (uint64_t)reg(p, 0x101c) << 14, buf = (uint64_t)reg(p, 0x1030) << 14;

@@ -1,13 +1,11 @@
-/* Modified for Trilith on 2026-11-26: names changed. */
-/* The engine (TrilithVM, ../host/vm.h) as the Swift side sees it. */
+/* Trilith engine bridge (../host/vm.h) exposed to the Android JNI layer. */
 #ifndef TRILITH_VM_H
 #define TRILITH_VM_H
 
 #include <stddef.h>
 #include <stdint.h>
 
-/* Builds the machine from imported files, on the JIT region the app holds
-   (trilith_ios_jit_prewarm), and starts it. 0, or -1 with a reason in err. */
+/* Builds the machine from imported files on the active JIT region and starts it. 0, or -1 with err. */
 int trilith_vm_boot(const char *rom, const char *disk, const char *aux, uint64_t ecid, uint64_t seed, uint64_t ram_mb,
                   int cpus, char *err, size_t errlen);
 /* Installs macOS from an IPSW onto a new machine (blank disk and auxiliary
@@ -30,8 +28,7 @@ int trilith_make_aux(const char *path);
    what the file is valid for (the app's build, the Mac, its disk). trilith_vm_saved_ok: 0 if path is a whole saved
    Mac for ident, and its size and save time. */
 int trilith_vm_suspend(const char *path, const char *ident, char *err, size_t errlen);
-/* The two halves of trilith_vm_suspend. Pausing needs the GPU (what only it holds goes back into the Mac's memory), which
-   iOS refuses an app in the background: pause when Trilith stops being active, save once it is in the background. */
+/* Split phases of trilith_vm_suspend: pause while GPU access is active, then save snapshot state. */
 int trilith_vm_pause(char *err, size_t errlen);
 int trilith_vm_save(const char *path, const char *ident, char *err, size_t errlen);
 int trilith_vm_continue(void);
@@ -63,7 +60,7 @@ long trilith_vm_balloon(long target_mb);
 /* Progress, for the session screen. */
 uint64_t trilith_vm_blocks(void);            /* blocks the CPUs entered */
 uint64_t trilith_vm_net_frames(int sent);    /* Ethernet frames out (sent = 1) and in */
-uint64_t trilith_vm_dns(int which);          /* guest DNS queries answered through iOS's resolver (0), handed to libslirp (1), unanswered in time (2) */
+uint64_t trilith_vm_dns(int which);          /* guest DNS queries: host resolver (0), libslirp (1), timed out (2) */
 int trilith_vm_cpus_on(void);                /* CPUs the guest has started */
 int trilith_vm_guest_el0(void);              /* any CPU running user code right now */
 
@@ -85,7 +82,7 @@ void trilith_vm_set_identity(const char *soc_name, const char *product_name, con
 /* The panel's physical size; 0, 0 for the default (a ~122 ppi, 1x screen). Before boot. */
 void trilith_vm_set_display_mm(uint32_t width_mm, uint32_t height_mm);
 void trilith_vm_key(uint16_t code, int down);
-void trilith_vm_key_hid(uint8_t usage, int down); /* a hardware keyboard: iOS gives each key's HID usage */
+void trilith_vm_key_hid(uint8_t usage, int down); /* USB HID keyboard usage code */
 void trilith_vm_mouse_move(int dx, int dy);
 void trilith_vm_mouse_button(int button, int down);
 /* Wheel units: dy > 0 up, dx > 0 right. */

@@ -33,7 +33,7 @@ static uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] 
 static uint64_t rd64(const uint8_t *p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 static void wr16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
 
-/* ---- triples ---- */
+/* triples */
 
 /* "air64[_vNN]-apple-<os><version>" of length n as the target's, the same length: the version padded as "17.000.00",
    which LLVM reads as 17.0.0, and the AIR version in it (if it has one) the target's. 1: out differs; 0: already the
@@ -84,7 +84,7 @@ static int relabel_plain_triples(uint8_t *p, size_t n, const HvMetallibTarget *t
     return changed;
 }
 
-/* ---- the bitstream ---- */
+/* the bitstream */
 
 typedef struct { const uint8_t *p; size_t bits, pos; } Bits;
 
@@ -243,7 +243,7 @@ static int read_record(Bits *b, uint64_t id, const Abbrev *abbrevs, unsigned nab
     return have_code ? 0 : -1;
 }
 
-/* ---- what is read of a module ---- */
+/* what is read of a module */
 
 enum { BLOCKINFO = 0, MODULE = 8, CONSTANTS = 11, METADATA = 15, TYPES = 17 };
 #define INFO_IDS 32
@@ -511,7 +511,7 @@ out:
     return rc;
 }
 
-/* ---- the library ---- */
+/* the library */
 
 int hv_metallib_relabel_for(uint8_t *buf, size_t len, int stage, const HvMetallibTarget *t, const char **why) {
     const char *dummy;

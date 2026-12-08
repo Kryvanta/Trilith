@@ -113,7 +113,7 @@ static uint64_t fingerprint(void) {
     return f;
 }
 
-/* ---- writing ---- */
+/* writing */
 
 typedef struct W {
     int fd, err;
@@ -153,7 +153,7 @@ static void w_section(W *w, uint32_t tag, const void *d, uint64_t len) {
 #define RANGE(p, from, to) ((const uint8_t *)(p) + offsetof(__typeof__(*(p)), from)), \
     (offsetof(__typeof__(*(p)), to) + sizeof((p)->to) - offsetof(__typeof__(*(p)), from))
 
-/* ---- reading ---- */
+/* reading */
 
 typedef struct R {
     int fd, err;
@@ -198,7 +198,7 @@ static int r_section_any(R *r, uint32_t tag, void **d, uint64_t *len, uint64_t m
 #define R_RANGE(r, tag, p, from, to) r_section(r, tag, (uint8_t *)(p) + offsetof(__typeof__(*(p)), from), \
     offsetof(__typeof__(*(p)), to) + sizeof((p)->to) - offsetof(__typeof__(*(p)), from))
 
-/* ---- CPUs ---- */
+/* CPUs */
 
 static void cpu_get(const HvCpu *c, CpuState *s) {
     memset(s, 0, sizeof *s);
@@ -239,7 +239,7 @@ static void cpu_put(HvCpu *c, const CpuState *s) {
     atomic_store(&c->halted, HV_HALT_NONE);
 }
 
-/* ---- RAM ---- */
+/* RAM */
 
 static int page_zero(const uint8_t *p) {
     const uint64_t *q = (const uint64_t *)p;
@@ -455,7 +455,7 @@ static int load_ram(R *r, HvRam *ram) {
     return bad ? -1 : 0;
 }
 
-/* ---- devices ---- */
+/* devices */
 
 static void save_pci(W *w, uint32_t tag, const HvPciDev *d) {
     w_section(w, tag, d->config, sizeof d->config);
@@ -590,7 +590,7 @@ static int load_devices(R *r, HvVmapple *b, void **display, uint64_t *display_le
     return 0;
 }
 
-/* ---- the file ---- */
+/* the file */
 
 int hv_snapshot_save(const char *path, const char *ident, char *err, size_t errlen) {
     HvMachine *m = hv_vm_machine();

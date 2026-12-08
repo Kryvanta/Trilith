@@ -1,15 +1,6 @@
-/* Trilith: does this phone's CPU have every instruction the engine promises the guest?
- *
+/* Trilith: verify the host CPU supports all ARM64 instructions exposed by core/sysreg.c.
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * core/sysreg.c reports fixed ID registers (ID_AA64ISAR0/1, PFR0) chosen for Apple M1 and later:
- * "host features are a superset, so copied instructions always exist". The engine copies most guest
- * instructions into translated blocks unchanged, so on a phone that lacks one of these features
- * macOS would take SIGILL in the middle of whatever used it. Until sysreg.c can be told the host's
- * features (an upstream change), the app refuses to start a Mac on such a CPU.
- *
- * Pointer authentication is not checked: the translator turns PAC instructions into strips or no-ops.
  */
 #include "cpu_features.h"
 

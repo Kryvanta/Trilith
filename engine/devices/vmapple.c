@@ -61,7 +61,7 @@ static void pvpanic_write(void *opaque, uint64_t off, uint64_t v, unsigned size)
 
 /* Needed for newer macOS guests beyond macOS 12: iBootStage2 (Sequoia)
    reads 0x30240040 and uses its PL031 driver ("pl031-rtc") if the value is
-   0xf001, or an Apple virtual RTC ("avp-rtc") otherwise. TrilithVM has a PL031,
+   0xf001, or an Apple virtual RTC ("avp-rtc") otherwise. Trilith has a PL031,
    so it answers 0xf001. The kernel's AppleVirtualPlatformRTC uses the same
    window: +0 is a 64-bit microsecond counter, and wall time is the counter
    plus an offset the driver keeps in NVRAM ("AvpRtc", absent until the guest
@@ -166,10 +166,8 @@ static void gic_msi_write(void *opaque, uint64_t off, uint64_t v, unsigned size)
                            (unsigned long long)v, size);
 }
 
-/* Guest RAM the memory limit does not count: asking the kernel to leave these
-   pages out of this process's footprint. It allows that once a debugger has
-   been attached, which is how an iOS app gets to use JIT at all. Returns NULL
-   if it is refused. In pieces, as one memory entry has a size limit. */
+/* Optional Mach ledger allocation leaving guest RAM out of the process footprint.
+   Returns NULL if refused or unavailable on the host. */
 extern kern_return_t mach_memory_entry_ownership(mach_port_t entry, task_t owner, int ledger_tag, int ledger_flags);
 
 static uint8_t *alloc_no_footprint(uint64_t size) {
@@ -257,10 +255,7 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     b->ncpus = cfg->nr_cpus ? (int)cfg->nr_cpus : 1;
     if (b->ncpus > HV_MAX_CPUS) b->ncpus = HV_MAX_CPUS;
     b->ram_size = ram_size;
-    /* HV_RAM_FILE: guest RAM in a file. iOS's memory limit counts anonymous
-       pages and not pages of a mapped file, which it can also write out and
-       drop by itself, so the guest can have more RAM than the app may hold.
-       The file is unlinked at once and goes away with the process. */
+    /* HV_RAM_FILE: map guest RAM from an unlinked file instead of anonymous memory. */
     const char *ram_file = getenv("HV_RAM_FILE");
     b->ram = MAP_FAILED;
     if (!getenv("HV_RAM_NO_LEDGER")) {

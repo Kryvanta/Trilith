@@ -186,6 +186,7 @@ object SessionOverlay {
         uptimeSec: Long,
         externalDisplayName: String?,
         guestDisplaySize: Pair<Int, Int>?,
+        onSuspend: (() -> Unit)? = null,
         onOpenSharedFolder: () -> Unit,
         onResetControlsHint: () -> Unit
     ) {
@@ -263,6 +264,9 @@ object SessionOverlay {
         )
         if (externalDisplayName != null) {
             rows.add("External display" to externalDisplayName)
+        }
+        if (config.snapshotFile.exists()) {
+            rows.add("Saved snapshot" to MacConfig.formatBytesShort(config.snapshotFile.length()))
         }
         addInfoCard("Session", rows)
         root.addView(TextView(ctx).apply {
@@ -376,6 +380,17 @@ object SessionOverlay {
         ) {
             dialog.dismiss()
             root.postDelayed({ Keys.typeSlowly(SHRINK_CMD) }, 350L)
+        }
+
+        if ((state == 1 || state == 4) && onSuspend != null) {
+            addActionCard(
+                ctx.getString(R.string.action_suspend_save),
+                "Pause macOS, save CPU and RAM state to disk for instant resume later, and return to Hub.",
+                Desk.GOOD
+            ) {
+                dialog.dismiss()
+                onSuspend()
+            }
         }
 
         root.addView(TextView(ctx).apply {
@@ -553,7 +568,11 @@ object SessionOverlay {
         dialog.show()
     }
 
-    fun showShutdownConfirm(ctx: Context, onConfirm: () -> Unit) {
+    fun showShutdownConfirm(
+        ctx: Context,
+        onSuspend: (() -> Unit)? = null,
+        onConfirm: () -> Unit
+    ) {
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
@@ -566,7 +585,7 @@ object SessionOverlay {
             setTextColor(Desk.TEXT)
         })
         card.addView(TextView(ctx).apply {
-            text = "This turns the virtual Mac off at once. Any unsaved work inside macOS will be lost."
+            text = "Save an instant-resume snapshot to keep open apps, or shut down at once."
             textSize = 14f
             setTextColor(Desk.DIM)
         }, LinearLayout.LayoutParams(-1, -2).apply {
@@ -574,6 +593,20 @@ object SessionOverlay {
             bottomMargin = Desk.dp(ctx, 18f)
         })
         lateinit var dialog: AlertDialog
+        if (onSuspend != null) {
+            card.addView(TextView(ctx).apply {
+                text = ctx.getString(R.string.action_suspend_save)
+                textSize = 15f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Desk.ON_ACCENT)
+                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
+                setOnClickListener {
+                    dialog.dismiss()
+                    onSuspend()
+                }
+            }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 44f)).apply { bottomMargin = Desk.dp(ctx, 8f) })
+        }
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(TextView(ctx).apply {
             text = "Cancel"
@@ -594,6 +627,55 @@ object SessionOverlay {
             setOnClickListener {
                 dialog.dismiss()
                 onConfirm()
+            }
+        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f))
+        card.addView(row)
+        dialog = AlertDialog.Builder(ctx).setView(card).create()
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.show()
+    }
+
+    fun showDiscardSnapshotConfirm(ctx: Context, onDiscard: () -> Unit) {
+        val card = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
+            setPadding(Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 16f))
+        }
+        card.addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.snapshot_discard_title)
+            textSize = 20f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Desk.TEXT)
+        })
+        card.addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.snapshot_discard_body)
+            textSize = 14f
+            setTextColor(Desk.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = Desk.dp(ctx, 8f)
+            bottomMargin = Desk.dp(ctx, 18f)
+        })
+        lateinit var dialog: AlertDialog
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(TextView(ctx).apply {
+            text = "Cancel"
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Desk.TEXT)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+        row.addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.snapshot_discard_action)
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.BAD)
+            setOnClickListener {
+                dialog.dismiss()
+                onDiscard()
             }
         }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f))
         card.addView(row)

@@ -29,7 +29,7 @@
     <string name="config_shared_summary">%1$d mục (%2$s) tại %3$s</string>
     <string name="config_shared_manage">Quản lý tệp</string>
     <string name="config_shared_copy_url">Chép URL WebDAV</string>
-    <string name="config_copy_diagnostics">Sao chép chẩn đoán</string>
+    <string name="config_copy_diagnostics">Sao chép diagnostics</string>
     <string name="shared_folder_title">Thư mục dùng chung</string>
     <string name="shared_finder_hint">Trong Finder trên macOS, chọn Go, Connect to Server và nhập http://10.0.2.4/</string>
     <string name="shared_folder_empty">Chưa có tệp nào. Hãy nhập từ Android hoặc chép vào ổ mạng trên macOS.</string>
@@ -43,7 +43,7 @@
     <string name="shared_exported">Đã lưu: %1$s</string>
     <string name="clipboard_from_mac">Đã đồng bộ clipboard từ macOS</string>
     <string name="thermal_guard_paused">Đã tạm dừng máy Mac ở %1$d C để hạ nhiệt</string>
-    <string name="diagnostics_copied">Đã sao chép thông tin chẩn đoán</string>
+    <string name="diagnostics_copied">Đã sao chép diagnostics</string>
     <string name="config_engine_shaders">Engine &amp; Shader</string>
 
     <string name="state_on">Bật</string>
@@ -65,4 +65,33 @@
     <string name="privilege_desc">Hỗ trợ Non-Root, Shizuku (UID 2000) và Root (tối ưu vm.max_map_count + renice).</string>
     <string name="action_grant_shizuku">Cấp quyền Shizuku</string>
     <string name="action_disable_phantom">Tắt Phantom Killer &amp; Whitelist pin</string>
+    <string name="action_resume_snapshot">Khôi phục Snapshot</string>
+    <string name="action_suspend_save">Tạm ngưng &amp; Lưu trạng thái</string>
+    <string name="status_snapshot_ready">CÓ SNAPSHOT</string>
+    <string name="suspending_mac">Đang lưu snapshot macOS...</string>
+    <string name="snapshot_saved_toast">Đã lưu snapshot (%1$s)</string>
+    <string name="snapshot_discard_title">Xóa snapshot đã lưu?</string>
+    <string name="snapshot_discard_body">Lần mở tới sẽ khởi động lạnh macOS từ đầu.</string>
+    <string name="snapshot_discard_action">Xóa</string>
+    <string name="snapshot_ready_notice">Đã lưu snapshot (%1$s) sẵn sàng khôi phục tức thì. Chạm để xóa và khởi động lạnh.</string>
+    <string name="config_updates">Cập nhật</string>
+    <string name="config_report_bug">Báo bug trên GitHub</string>
+    <string name="setting_check_updates">Kiểm tra cập nhật</string>
+    <string name="setting_auto_updates">Tự động kiểm tra</string>
+    <string name="update_checking">Đang kiểm tra...</string>
+    <string name="update_unreachable">Không thể kết nối GitHub. Hãy thử lại sau.</string>
+    <string name="update_available">Đã có Trilith %1$s.</string>
+    <string name="update_available_toast">Đã có Trilith %1$s. Mở Cấu hình để cập nhật.</string>
+    <string name="update_latest">Trilith %1$s là phiên bản mới nhất.</string>
+    <string name="update_install">Cập nhật lên %1$s</string>
+    <string name="update_action">Cập nhật</string>
+    <string name="update_banner_detail">Hiện tại: %1$s - giữ nguyên Mac và cài đặt</string>
+    <string name="update_downloading">Đang tải %1$d%%</string>
+    <string name="update_downloading_toast">Đang tải Trilith %1$s...</string>
+    <string name="update_installing">Đang mở trình cài đặt...</string>
+    <string name="update_download_failed">Tải thất bại: %1$s</string>
+    <string name="update_install_failed">Không thể mở trình cài đặt gói.</string>
+    <string name="crash_notice">Trilith đã đóng đột ngột ở lần chạy trước. Gửi báo cáo lên GitHub để khắc phục? Bạn có thể xem nội dung trước khi gửi.</string>
+    <string name="crash_send">Gửi báo cáo</string>
+    <string name="crash_copy">Sao chép lỗi</string>
 </resources>

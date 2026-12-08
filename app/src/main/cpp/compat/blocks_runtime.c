@@ -1,14 +1,6 @@
-/* Trilith: a small runtime for clang's blocks (^{ ... }), which the engine's host code passes
- * to GCD. Android's NDK has the compiler side (-fblocks) but no runtime.
- *
+/* Trilith: minimal clang -fblocks runtime for Android NDK (copy/dispose/byref; plain pointers, no ObjC).
  * Copyright (C) 2026 the Trilith contributors.
- * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * Written from clang's published block ABI (clang/docs/Block-ABI-Apple.rst): copying a stack block
- * to the heap with its copy helper, __block variables moved to the heap once and shared, reference
- * counts, and the dispose helpers. There are no Objective-C objects on Android, so captured
- * "objects" are plain pointers.
- */
+ * SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

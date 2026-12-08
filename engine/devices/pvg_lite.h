@@ -6,10 +6,8 @@
 
 #include "gicv3.h"
 
-/* TrilithVM's own graphics device, for hosts without
-   ParavirtualizedGraphics.framework (iOS). It speaks the protocol of Apple's
-   guest driver (AppleParavirtGPU) so the driver starts and its commands
-   complete; pvg_metal.m runs what they draw. */
+/* Trilith's paravirtualized graphics device speaking AppleParavirtGPU's protocol;
+   the host GPU backend (pvg_vulkan.c on Android) executes submitted command buffers. */
 typedef struct HvPvgLite HvPvgLite;
 
 HvPvgLite *hv_pvg_lite_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_t iosfc_pa, int gfx_irq, int iosfc_irq);
@@ -21,7 +19,7 @@ uint64_t hv_pvg_lite_vblanks(HvPvgLite *p, uint32_t *mask, uint32_t *pending, ui
 /* The newest frame, BGRA, width * 4 bytes per row, if drawing has produced one. Returns 0 if so. */
 int hv_pvg_lite_frame(HvPvgLite *p, const uint8_t **pixels, uint32_t *width, uint32_t *height, uint64_t *generation);
 
-/* Between the device and its Metal side (pvg_metal.m). */
+/* Interface between the PVG device and the host GPU renderer backend. */
 typedef struct HvPvgMetal HvPvgMetal;
 HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite);
 void hv_pvg_metal_destroy(HvPvgMetal *m);

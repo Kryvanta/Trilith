@@ -18,7 +18,7 @@
 #include "mbedtls/aes.h"
 #include "mbedtls/sha256.h"
 
-/* ---- Time: the Arm generic timer at 24 MHz ----
+/* Time: the Arm generic timer at 24 MHz
    Phones run the counter at 19.2 MHz, 24 MHz, 25 MHz or (Armv9.6 / FEAT_ECV) 1 GHz. The engine's guest is told
    24 MHz, so ticks are rescaled; 24 MHz phones take the fast path. */
 static uint64_t counter_freq;
@@ -46,7 +46,7 @@ uint64_t trilith_counter_freq(void) {
     return counter_freq;
 }
 
-/* ---- Darwin's commpage, the two words the translator reads ----
+/* Darwin's commpage, the two words the translator reads
    core/translate.c inlines guest counter reads the way libsystem does: it reads the timebase type
    (0xfffffc090: 0 = ask the kernel, 1 = ISB + CNTVCT_EL0, 2 = CNTVCTSS_EL0, else Apple's ACNTVCT) once
    at translation, and the generated code adds the offset at 0xfffffc088 to every read. Linux has no
@@ -81,7 +81,7 @@ __attribute__((constructor)) static void trilith_commpage(void) {
     trilith_commpage_type = type;
 }
 
-/* ---- __ulock on futexes ----
+/* __ulock on futexes
    the engine uses UL_COMPARE_AND_WAIT (operation 1) on a 32-bit word, with ULF_WAKE_ALL (0x100) on wake and
    ULF_NO_ERRNO (0x1000000) everywhere. timeout_us 0 means forever. */
 #define UL_WAKE_ALL 0x100u
@@ -106,7 +106,7 @@ int __ulock_wake(uint32_t operation, void *addr, uint64_t wake_value) {
     return 0;
 }
 
-/* ---- CommonCrypto on Mbed TLS ---- */
+/* CommonCrypto on Mbed TLS */
 unsigned char *CC_SHA256(const void *data, CC_LONG len, unsigned char *md) {
     mbedtls_sha256((const unsigned char *)data, len, md, 0);
     return md;
@@ -136,7 +136,7 @@ CCCryptorStatus CCCrypt(CCOperation op, CCAlgorithm alg, CCOptions options, cons
     return kCCSuccess;
 }
 
-/* ---- fcntl's Darwin commands (trilith_force.h) ---- */
+/* fcntl's Darwin commands (trilith_force.h) */
 #include <linux/falloc.h>
 #include <stdarg.h>
 #undef fcntl
@@ -159,7 +159,7 @@ int trilith_fcntl(int fd, int cmd, ...) {
     }
 }
 
-/* ---- task_threads: the entries of /proc/self/task ---- */
+/* task_threads: the entries of /proc/self/task */
 #include <dirent.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -182,7 +182,7 @@ kern_return_t task_threads(mach_port_t task, thread_act_array_t *list, mach_msg_
     return KERN_SUCCESS;
 }
 
-/* ---- removefile(3) and copyfile(3) for engine/host/share.c ---- */
+/* removefile(3) and copyfile(3) for engine/host/share.c */
 static int remove_recursive(const char *path, int depth) {
     if (depth > 64) {
         errno = ELOOP;

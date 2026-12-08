@@ -1,7 +1,7 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
 package dev.kryvanta.trilith
 
-/** Trilith engine (libtrilith.so, built from the engine/ submodule), through the C API the iOS app uses. */
+/** Native Trilith virtual Mac engine (`libtrilith.so`) JNI bridge. */
 object TrilithCore {
     init {
         System.loadLibrary("trilith")
@@ -21,6 +21,11 @@ object TrilithCore {
 
     /** Boots the Mac kept in [dir] (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid). Null when it runs. */
     @JvmStatic external fun boot(dir: String, ramMB: Int, cpus: Int, displayWidth: Int, displayHeight: Int): String?
+
+    /** Instant suspend/resume snapshot helpers backed by engine/host/snapshot.c. */
+    @JvmStatic external fun suspend(path: String, ident: String): String?
+    @JvmStatic external fun resumeSnapshot(dir: String, ramMB: Int, cpus: Int, displayWidth: Int, displayHeight: Int, path: String, ident: String): String?
+    @JvmStatic external fun checkSnapshot(path: String, ident: String): LongArray?
 
     /** 0 not started, 1 running, 2 stopped, 3 starting/stopping, 4 paused. */
     @JvmStatic external fun state(): Int

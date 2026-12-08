@@ -1,5 +1,5 @@
 #!/bin/bash
-# Trilith: fetch the boot ROM from Apple (BootROM.swift): one ranged
+# Trilith: fetch the boot ROM from Apple's macOS 14.6.1 restore image via one ranged request,
 # request for the block of macOS 14.6.1's restore image that holds AVPBooter.vmapple2.bin, unpacked
 # and checked against the expected SHA-256. The ROM is Apple's: keep it on your own devices (not in git).
 # Usage: tools/fetch_boot_rom.sh OUTDIR        (macOS; writes OUTDIR/AVPBooter.vmapple2.bin)

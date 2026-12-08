@@ -14,10 +14,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/trilith_engine.cmake)
 file(GLOB LZFSE_SRC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/lzfse/*.c)
 add_library(trilith SHARED trilith_jni.c bootrom.c ${LZFSE_SRC})
 # Guest pages are 16 KB; keep the library loadable on 16 KB-page Android devices too.
-# -Bsymbolic: calls inside the library bind to its own functions, directly. Without it, host/enter.S's
-# `bl hv_tlb_refill` (and the other helpers translated code reaches) goes through the PLT, whose stub
-# uses x16/x17 as scratch: those hold the guest's registers there, and macOS panics at once. A static
-# executable, like the engine's iOS app, never has the PLT in that path.
+# -Bsymbolic binds internal calls directly so translated code does not clobber guest x16/x17 via PLT stubs.
 target_link_options(trilith PRIVATE -Wl,-z,max-page-size=16384 -Wl,-Bsymbolic)
 target_link_libraries(trilith PRIVATE trilith_restore log jnigraphics android nativewindow)
 

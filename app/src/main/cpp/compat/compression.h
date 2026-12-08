@@ -1,9 +1,5 @@
-/* Trilith: Apple's libcompression buffer API on zlib (the NDK's libz).
- * Copyright (C) 2026 the Trilith contributors. SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * The engine's instant resume (host/snapshot.c) packs guest RAM in chunks with COMPRESSION_LZ4. Android has no
- * libcompression, so every algorithm here is raw deflate at level 1: a saved Mac is only ever read back
- * on the device that wrote it, so the format need not match iOS's. LZ4 itself would be faster (later). */
+/* Trilith: Apple libcompression buffer API shim backed by zlib raw deflate (level 1) on Android.
+ * Copyright (C) 2026 the Trilith contributors. SPDX-License-Identifier: AGPL-3.0-or-later */
 #ifndef TRILITH_COMPRESSION_SHIM_H
 #define TRILITH_COMPRESSION_SHIM_H
 #include <stddef.h>

@@ -178,7 +178,7 @@ static void send_udp_guest(const uint8_t *dst_mac, uint32_t src_ip, uint16_t src
     send_to_guest(pkt, (uint32_t)(14 + 20 + 8 + plen));
 }
 
-/* ---- ARP / ICMP / DHCP ---- */
+/* ARP / ICMP / DHCP */
 static void handle_arp(const uint8_t *f, uint32_t len) {
     if (len < 42) return;
     const uint8_t *arp = f + 14;
@@ -250,7 +250,7 @@ static void handle_dhcp(const uint8_t *src_mac, const uint8_t *d, uint32_t dlen)
     send_udp_guest(src_mac, IP_GW, 67, IP_GUEST, 68, reply, o);
 }
 
-/* ---- UDP NAT ---- */
+/* UDP NAT */
 static void udp_close(UdpSlot *u) {
     if (u->used && u->fd >= 0) {
         if (u->is_dns) android_res_cancel(u->fd);
@@ -311,7 +311,7 @@ static void handle_udp(const uint8_t *src_mac, uint32_t src_ip, uint32_t dst_ip,
     (void)sendto(slot->fd, payload, plen, 0, (struct sockaddr *)&sa, sizeof sa);
 }
 
-/* ---- TCP NAT ---- */
+/* TCP NAT */
 static void send_tcp_seg(const TcpSlot *t, uint8_t flags, uint32_t seq, uint32_t ack, uint16_t wnd,
                          const uint8_t *payload, size_t plen, int with_mss) {
     uint32_t opt_len = with_mss ? (t->g_has_wscale ? 8u : 4u) : 0u;

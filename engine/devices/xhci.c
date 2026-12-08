@@ -46,7 +46,7 @@ enum { CC_SUCCESS = 1, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SLO
 #define SPEED_FULL 1
 #define SPEED_HIGH 2
 
-/* ---- the devices' descriptors ---- */
+/* the devices' descriptors */
 
 /* Port 1: a USB HID 1.11 boot keyboard. */
 
@@ -145,7 +145,7 @@ static int xlog(void) {
     return on;
 }
 
-/* ---- guest memory ---- */
+/* guest memory */
 
 static void rd(HvXhci *x, uint64_t pa, void *buf, unsigned len) {
     if (hv_phys_read(x->m, pa, buf, len) != 0) memset(buf, 0, len);
@@ -161,7 +161,7 @@ static uint32_t rd32(HvXhci *x, uint64_t pa) {
     return v;
 }
 
-/* ---- interrupts and the event ring ---- */
+/* interrupts and the event ring */
 
 static void update_irq(HvXhci *x) {
     int level = 0;
@@ -211,7 +211,7 @@ static void transfer_event(HvXhci *x, uint64_t trb_pa, int cc, uint32_t residual
     event_to(x, (int)(dw2 >> 22), trb_pa, (uint32_t)cc << 24 | (residual & 0xffffff), TRB_TRANSFER_EVENT << 10 | (uint32_t)dci << 16 | (uint32_t)slot << 24);
 }
 
-/* ---- rings ---- */
+/* rings */
 
 /* Next TRB the guest owns on a ring, following links; 0 if the ring is empty. */
 static int ring_peek(HvXhci *x, HvXhciRing *r, uint32_t trb[4], uint64_t *at) {
@@ -238,7 +238,7 @@ static void ring_advance(HvXhciRing *r) {
     r->dequeue += 16;
 }
 
-/* ---- device contexts (32 bytes each; the output context is at DCBAA[slot]) ---- */
+/* device contexts (32 bytes each; the output context is at DCBAA[slot]) */
 
 static uint64_t out_ctx(HvXhci *x, int slot) {
     uint64_t p;
@@ -253,7 +253,7 @@ static void set_ep_state(HvXhci *x, int slot, int dci, uint32_t state) {
     wr(x, ctx, &dw0, 4);
 }
 
-/* ---- endpoint 0: the devices' control requests ---- */
+/* endpoint 0: the devices' control requests */
 
 static int tp_build_report(HvXhci *x, uint8_t *out);
 
@@ -540,7 +540,7 @@ static void run_ep_in(HvXhci *x, int slot) {
     pthread_mutex_unlock(&x->mu);
 }
 
-/* ---- commands ---- */
+/* commands */
 
 static void init_ring_from_ctx(HvXhci *x, int slot, int dci) {
     uint64_t ctx = out_ctx(x, slot) + 32ull * dci;
@@ -699,7 +699,7 @@ static void run_commands(HvXhci *x) {
     }
 }
 
-/* ---- ports ---- */
+/* ports */
 
 /* Port 1 is the full-speed keyboard; port 2 is the high-speed trackpad, as the real
    Magic Trackpad 2 is. */
@@ -735,7 +735,7 @@ static void port_write(HvXhci *x, int p, uint32_t v) {
     x->portsc[p] = s;
 }
 
-/* ---- registers ---- */
+/* registers */
 
 static void reset(HvXhci *x) {
     x->usbcmd = 0;
@@ -932,7 +932,7 @@ static void bar_write(HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned s
     }
 }
 
-/* ---- the keyboard's reports ---- */
+/* the keyboard's reports */
 
 void hv_xhci_key(HvXhci *x, uint8_t usage, int down) {
     if (!x || !usage) return;
@@ -982,7 +982,7 @@ void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down) {
     if (code < 256) hv_xhci_key(x, linux_to_hid[code], down);
 }
 
-/* ---- the Magic Trackpad 2's reports ---- */
+/* the Magic Trackpad 2's reports */
 
 /* Build the current report into out: a 12-byte prefix (report ID 2, the press,
    flags, the timestamp) plus nine bytes a finger. The finger's x and y are 13

@@ -1,21 +1,17 @@
-# Trilith: the engine as a static library (trilith_engine), linked into the app (CMakeLists.txt here).
+# Trilith: the engine as a static library (trilith_engine), linked into libtrilith.so.
 # Copyright (C) 2026 the Trilith contributors. SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# The engine's own sources are compiled unchanged from the engine/ submodule. What Android lacks of
-# Darwin comes from compat/ (shim headers plus a forced include). Android conditionally replays
-# the guest GPU with Vulkan; host file sharing and clipboard remain stubs.
+# Darwin APIs missing on Linux/Bionic are provided by compat/ and android/.
 set(TRILITH_CPP_DIR ${CMAKE_CURRENT_LIST_DIR})
 set(ENGINE ${TRILITH_CPP_DIR}/../../../../engine)
 get_filename_component(ENGINE ${ENGINE} ABSOLUTE)
 if(NOT EXISTS ${ENGINE}/core/translate.c)
-  message(FATAL_ERROR "the engine's sources are missing: run `git submodule update --init`")
+  message(FATAL_ERROR "engine sources are missing at ${ENGINE}")
 endif()
 set(COMPAT ${TRILITH_CPP_DIR}/compat)
 set(PORT ${TRILITH_CPP_DIR}/android)
 
-# Milestone 1: the CPU (translator, MMU, exceptions, system registers), the devices, the disk and
-# device-tree code. Not yet: host/vm.c (machine assembly, GCD), snapshot.c (libcompression), share.c,
-# net_slirp.c and dns_proxy.c (libslirp, dns_sd), audio_mac.c (AudioToolbox), the restore stack.
+# Engine core (translator, MMU, exceptions, sysregs), virtual devices, disk, and snapshot/share host code.
 file(GLOB ENGINE_CORE ${ENGINE}/core/*.c)
 set(ENGINE_DEVICES
   ${ENGINE}/devices/aes.c ${ENGINE}/devices/bdif.c ${ENGINE}/devices/cfg.c ${ENGINE}/devices/gicv3.c
@@ -27,8 +23,8 @@ set(ENGINE_DEVICES
 set(ENGINE_HOST ${ENGINE}/host/disk.c ${ENGINE}/host/dt_fixup.c ${ENGINE}/host/hvsparse.c ${ENGINE}/host/usb_host.c
   ${ENGINE}/host/share.c
   ${ENGINE}/host/snapshot.c                    # instant resume (compression.h on zlib, GCD on pthreads)
-  ${ENGINE}/native/trilith-vm.c)       # the app's C API to the engine, unchanged from iOS
-# host/vm.c: its crash report reads Darwin's signal context; darwin2linux.pl rewrites a copy for Linux.
+  ${ENGINE}/native/trilith-vm.c)               # C VM control API
+# host/vm.c reads Darwin's signal context for crash reports; darwin2linux.pl adapts it for Linux.
 set(VM_LINUX ${CMAKE_CURRENT_BINARY_DIR}/trilith_gen/vm_linux.c)
 add_custom_command(OUTPUT ${VM_LINUX}
   COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/trilith_gen
@@ -37,17 +33,17 @@ add_custom_command(OUTPUT ${VM_LINUX}
 list(APPEND ENGINE_HOST ${VM_LINUX})
 set(PORT_SRC
   ${COMPAT}/trilith_compat.c
-  ${COMPAT}/blocks_runtime.c     # clang blocks (^{}) for the GCD calls
+  ${COMPAT}/blocks_runtime.c     # clang blocks for GCD calls
   ${COMPAT}/dispatch_shim.c      # GCD on pthreads
   ${COMPAT}/compression_shim.c   # libcompression on zlib
-  ${PORT}/trilith_jit.c    # trilith-ios-jit.h on memfd, for trilith-vm.c
+  ${PORT}/trilith_jit.c          # trilith-jit.h on memfd
   ${PORT}/android_net.c          # user-mode NAT + DNS for virtio-net
-  ${PORT}/host_stubs.c           # sharing/clipboard stubs and Android audio
-  ${PORT}/jit_region_android.c   # replaces host/jit_region.c on Android memfd
-  ${PORT}/pvg_record.c           # replaces devices/pvg_metal.m: records the GPU work (TRILITH_PVG_RECORD), draws nothing yet
-  ${PORT}/mtl_descriptor.c       # Apple's serialized pipelines, samplers, depth/stencil states
-  ${PORT}/pvg_vulkan.c           # the GPU side: Vulkan replay (TRILITH_PVG_VULKAN=1) or the recorder
-  ${PORT}/cpu_features.c         # the phone's CPU against the features sysreg.c promises
+  ${PORT}/host_stubs.c           # Android audio and clipboard bridge
+  ${PORT}/jit_region_android.c   # JIT region on Android memfd
+  ${PORT}/pvg_record.c           # GPU command recorder (TRILITH_PVG_RECORD)
+  ${PORT}/mtl_descriptor.c       # Serialized pipeline, sampler, depth/stencil states
+  ${PORT}/pvg_vulkan.c           # Vulkan 1.3 GPU replay backend
+  ${PORT}/cpu_features.c         # Host CPU feature check against sysreg requirements
   ${PORT}/enter_elf.S)           # host/enter.S with ELF symbol names
 
 # Mbed TLS: CommonCrypto's AES and SHA-256 (aes.c, metallib.c), and TLS for the installer.

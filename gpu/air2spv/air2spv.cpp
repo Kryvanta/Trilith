@@ -1,25 +1,8 @@
-// Trilith: AIR (the LLVM bitcode in a Metal library) to LLVM IR that LLVM's SPIR-V backend
-// turns into a Vulkan shader, so macOS's GPU work can be replayed with Vulkan.
+// Trilith: converts Metal AIR bitcode into SPIR-V-compatible LLVM IR for Vulkan replay.
+// Driven via libair2spv.so in air2spv_lib.cpp (inlines helpers, maps bindings/stage IO, emits reflection).
 //
 // Copyright (C) 2026 the Trilith contributors.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//
-// Built into libair2spv.so through air2spv_lib.cpp, which runs the rest of the pipeline.
-//
-// What it does to the module:
-//  1. Every function is inlined into the entry point (!air.vertex / !air.fragment / !air.kernel), which
-//     becomes `void main()` with "hlsl.shader", as the backend wants.
-//  2. Arguments by what !air.* says they are:
-//     - textures and samplers -> descriptor handles (set 0; buffers at binding N, textures at 32+N,
-//       samplers at 160+N, constant samplers at 176+K), and the texture calls on them -> llvm.spv.resource.*;
-//     - buffers -> a read-only (or writable) storage buffer seen as words: every pointer into one becomes a
-//       byte offset, and every load or store through it, words put together (Metal code addresses buffers
-//       by byte offsets, which logical SPIR-V cannot);
-//     - stage inputs, vertex outputs, render targets -> Input/Output variables with Location (vertex outputs
-//       and fragment inputs named after Metal's attribute name, for the runtime to link them) or BuiltIn.
-//       Half-precision ones cross the interface as float.
-//  3. air.* math -> LLVM intrinsics or llvm.spv.*.
-// The reflection file lists each binding, input and output, for the Vulkan side to build its layouts.
 
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Analysis/CGSCCPassManager.h"
@@ -130,7 +113,7 @@ struct Translator {
         PtrSB = PointerType::get(C, ASStorageBuffer);
     }
 
-    // ---- Declarations of llvm.spv.* with the mangled names the backend expects ----
+    // Declarations of llvm.spv.* with the mangled names the backend expects
     std::string typeName(Type *t) {
         if (auto *te = dyn_cast<TargetExtType>(t)) {
             std::string s = "t" + te->getName().str();
@@ -157,7 +140,7 @@ struct Translator {
         return B.CreateCall(f, args);
     }
 
-    // ---- Interface variables ----
+    // Interface variables
     GlobalVariable *interfaceVar(StringRef name, Type *t, unsigned as, ArrayRef<std::pair<int, int>> decorations) {
         if (GlobalVariable *existing = M.getGlobalVariable(name, true)) return existing;
         auto *g = new GlobalVariable(M, t, as == ASInput, GlobalValue::ExternalLinkage, nullptr, name, nullptr,
@@ -216,7 +199,7 @@ struct Translator {
         return B.CreateLoad(v4, fragCoordVar);
     }
 
-    // ---- Resources ----
+    // Resources
     // Metal gives each stage its own buffer, texture and sampler indices; in one Vulkan descriptor set the
     // fragment stage's bindings sit 300 above the vertex stage's.
     int bindingBase() const { return stage == Stage::Fragment ? 300 : 0; }
@@ -242,7 +225,7 @@ struct Translator {
         return TargetExtType::get(C, "spirv.VulkanBuffer", {ArrayType::get(I32, 0)}, {12u, writable ? 1u : 0u});
     }
 
-    // ---- Buffers as words ----
+    // Buffers as words
     Value *wordPtr(Buffer *b, Value *wordIndex) {
         FunctionCallee f = spv("resource.getpointer", PtrSB, {b->handleTy, I32}, {PtrSB, b->handleTy, I32});
         return B.CreateCall(f, {b->handle, wordIndex});
@@ -442,7 +425,7 @@ struct Translator {
         }
     }
 
-    // ---- air.* calls ----
+    // air.* calls
     Value *imageOf(Value *v) {
         auto it = imageHandles.find(v);
         if (it != imageHandles.end()) return it->second;
@@ -1023,7 +1006,7 @@ struct Translator {
         }
     }
 
-    // ---- The entry point ----
+    // The entry point
     bool run() {
         NamedMDNode *md = nullptr;
         for (auto [n, s] : {std::pair{"air.vertex", Stage::Vertex}, {"air.fragment", Stage::Fragment}, {"air.kernel", Stage::Kernel}})

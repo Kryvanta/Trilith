@@ -34,6 +34,7 @@ class MacConfig(private val context: Context, val dir: File) {
     )
 
     data class Resolution(val w: Int, val h: Int, val label: String)
+    data class SavedSnapshot(val bytes: Long, val savedAtSec: Long)
 
     val id: String get() = dir.name
     val displayName: String
@@ -45,7 +46,27 @@ class MacConfig(private val context: Context, val dir: File) {
             ?.takeIf { it.isNotEmpty() } ?: "macOS Sequoia"
     val diskFile: File get() = File(dir, "disk.img")
     val previewFile: File get() = File(dir, "preview.jpg")
+    val snapshotFile: File get() = File(dir, "suspend.trilithsnap")
     val hasDisk: Boolean get() = diskFile.exists()
+
+    fun snapshotIdent(displayW: Int = 0, displayH: Int = 0): String {
+        val (w, h) = if (displayW in 640..3840 && displayH in 480..2160) displayW to displayH else displaySize()
+        return "id=$id|ram=${ramMb()}|cpus=${cpus()}|disp=${w}x${h}|snd=${if (soundEnabled()) 1 else 0}|ver=${BuildConfig.VERSION_CODE}"
+    }
+
+    fun savedSnapshot(displayW: Int = 0, displayH: Int = 0): SavedSnapshot? {
+        if (!snapshotFile.exists()) return null
+        val info = runCatching {
+            TrilithCore.checkSnapshot(snapshotFile.path, snapshotIdent(displayW, displayH))
+        }.getOrNull() ?: return null
+        if (info.size < 2 || info[0] <= 0L) return null
+        return SavedSnapshot(bytes = info[0], savedAtSec = info[1])
+    }
+
+    fun deleteSnapshot() {
+        runCatching { snapshotFile.delete() }
+        runCatching { File(dir, "suspend.trilithsnap.tmp").delete() }
+    }
 
     fun shaderCount(): Int {
         val spirvDir = File(context.filesDir, "spirv")
@@ -300,6 +321,13 @@ class MacConfig(private val context: Context, val dir: File) {
 
         private fun hostRamBudgetMb(totalMb: Int): Int =
             minOf((totalMb * 0.40).toInt(), (totalMb - 4608).coerceAtLeast(2048))
+
+        fun formatBytesShort(bytes: Long): String {
+            if (bytes < 1024L * 1024L) return "${maxOf(1L, bytes / 1024L)} KB"
+            val mb = bytes / (1024.0 * 1024.0)
+            return if (mb >= 1024.0) String.format(Locale.US, "%.1f GB", mb / 1024.0)
+            else String.format(Locale.US, "%.0f MB", mb)
+        }
 
         fun defaultRamMb(context: Context): Int {
             val info = ActivityManager.MemoryInfo()

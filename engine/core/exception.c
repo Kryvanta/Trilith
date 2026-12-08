@@ -10,7 +10,7 @@
 #include "dispatch.h"
 #include "mmu.h"
 
-/* Only EL0 and EL1 exist for the guest; TrilithVM plays EL2 (PSCI over HVC on
+/* Only EL0 and EL1 exist for the guest; Trilith plays EL2 (PSCI over HVC on
    the vmapple machine) and there is no EL3. */
 
 #define PSTATE_EXTRA_MASK ((1ull << 22) | (1ull << 23) | (1ull << 12) | (1ull << 24) | (1ull << 25))
@@ -191,7 +191,7 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
         return t->off ? 1 : 0;
     }
     /* vmapple's paravirtualized PAC (XNU osfmk/arm64/hv_hvc.h): the guest
-       cannot program PAC keys itself, so the hypervisor does. TrilithVM never
+       cannot program PAC keys itself, so the hypervisor does. Trilith never
        signs pointers, so there is nothing to program; each call only has to
        succeed (XNU spins on a nonzero x0). */
     case 0xc1000000: /* VMAPPLE_PAC_SET_INITIAL_STATE */

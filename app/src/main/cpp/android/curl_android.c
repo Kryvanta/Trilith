@@ -1,10 +1,5 @@
-/* Trilith: the slice of libcurl's easy API the restore tools use (libtatsu's signing requests,
- * idevicerestore's downloads, the restore OS's URL requests), as the engine's host/curl_shim.m gives it on iOS
- * with NSURLSession. Here: HTTP/1.1 over a socket, HTTPS with Mbed TLS (vendored in the engine) checked
- * against Android's system CA store. Synchronous, like curl_easy_perform; bodies stream to the callback.
- *
+/* Trilith: minimal libcurl easy API over HTTP/1.1 sockets and Mbed TLS (Android system CA store).
  * Copyright (C) 2026 the Trilith contributors.
- * Based on the engine's host/curl_shim.m.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <errno.h>
@@ -46,7 +41,7 @@ typedef struct {
     long response_code;
 } Easy;
 
-/* ---- TLS: one configuration for the process, with Android's CA store ---- */
+/* TLS: one configuration for the process, with Android's CA store */
 static pthread_once_t tls_once = PTHREAD_ONCE_INIT;
 static mbedtls_ssl_config tls_conf;
 static mbedtls_x509_crt tls_ca;
@@ -84,7 +79,7 @@ static void tls_init(void) {
     tls_ready = tls_cas > 0;
 }
 
-/* ---- A connection: plain or TLS ---- */
+/* A connection: plain or TLS */
 typedef struct {
     int fd, tls;
     mbedtls_ssl_context ssl;
@@ -211,7 +206,7 @@ static int conn_line(Conn *c, char *out, size_t cap) {
     }
 }
 
-/* ---- URLs ---- */
+/* URLs */
 typedef struct {
     int tls;
     char host[256], port[8], path[4096];
@@ -257,7 +252,7 @@ static char *resolve(const Url *base, const char *loc) {
     return out;
 }
 
-/* ---- The easy API ---- */
+/* The easy API */
 CURLcode curl_global_init(long flags) {
     (void)flags;
     return CURLE_OK;

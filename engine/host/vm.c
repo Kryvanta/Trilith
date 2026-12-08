@@ -386,7 +386,7 @@ void hv_vm_prepare_cpu_thread(void) {
     pthread_sigmask(SIG_BLOCK, &set, NULL);
 }
 
-/* iOS parks default-QoS threads on efficiency cores readily; the guest's CPUs are what the user waits on. */
+/* Keep guest CPU threads at elevated QoS so the scheduler does not park them on efficiency cores. */
 void hv_vm_cpu_qos(void) {
     hv_vm_prepare_cpu_thread();
     /* HV_QOS=ui|init|default (testing): the class the guest's CPUs run at. */
@@ -494,11 +494,8 @@ int hv_vm_finish_pause(void) {
 
 int hv_vm_pause_clean(void) { return hv_vm_paused() && pause_clean; }
 
-/* Where the guest's counter goes on from after a pause or a restore: as much later as the wall clock moved meanwhile, so
-   its clock is right at once (macOS then also checks it with the network) -- the counter on a host (an iPhone asleep)
-   stops for longer than the wall clock does. A jump of 10 minutes was seen to do no harm beyond what a Mac left alone
-   that long does (its display goes off for being idle: hv_vm_start nudges the pointer after it). HV_RESUME_CLOCK=
-   continuous: no time passes for the guest at all (its clock is then behind until macOS sets it, which can be hours). */
+/* Advance the guest counter by elapsed wall time on resume so the guest clock stays accurate
+   (HV_RESUME_CLOCK=continuous disables the jump). */
 uint64_t hv_vm_resume_counter(uint64_t counter, int64_t wall_ns) {
     const char *how = getenv("HV_RESUME_CLOCK");
     if (how && !strcmp(how, "continuous")) return counter;

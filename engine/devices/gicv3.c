@@ -110,7 +110,7 @@ static void hv_gicv3_pend_body(HvGic *g, int intid) {
     hv_gicv3_update(g);
 }
 
-/* ---- the CPU interface ---- */
+/* the CPU interface */
 
 static uint64_t acknowledge(HvGic *g, int c, int grp) {
     int i = hppi(g, c, 1);
@@ -193,7 +193,7 @@ static void icc_write_body(HvMachine *m, HvCpu *cpu, uint32_t reg, uint64_t v) {
     hv_gicv3_update(g);
 }
 
-/* ---- MMIO: bitmap, byte and route registers shared by GICD and GICR ---- */
+/* MMIO: bitmap, byte and route registers shared by GICD and GICR */
 
 /* Registers indexed by INTID, starting at `first` for this frame, as CPU c sees them. */
 static uint32_t bank_read(HvGic *g, int c, uint32_t off, int first, int count) {

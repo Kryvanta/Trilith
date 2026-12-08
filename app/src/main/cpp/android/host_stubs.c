@@ -16,7 +16,7 @@
 
 #include "audio_mac.h"
 
-/* ---- Low-latency Android AAudio backend for AppleVirtIOSound (virtio-snd) ---- */
+/* Low-latency Android AAudio backend for AppleVirtIOSound (virtio-snd) */
 
 typedef aaudio_result_t (*PFN_AAudio_createStreamBuilder)(AAudioStreamBuilder **builder);
 typedef void (*PFN_AAudioStreamBuilder_setDirection)(AAudioStreamBuilder *builder, aaudio_direction_t direction);

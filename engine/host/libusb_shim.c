@@ -1,18 +1,5 @@
-/* Modified for Trilith on 2026-11-26: names changed. */
-/* A libusb-1.0 stand-in whose only device is the virtual Mac's USB port.
-
-   The restore tools (libirecovery, usbmuxd, idevicerestore through them) are
-   ordinary libusb programs; linked against this file instead of libusb they
-   drive the guest exactly as they would drive a Mac on a cable, which is what
-   Virtualization.framework does with its virtual USB device. On iOS there is
-   no USB host at all, so this is also the only way they can run there.
-
-   One device, present while the guest is on the bus. Each connection (the
-   ROM's DFU mode, iBoot's recovery mode, the restore OS) is a new device with
-   a new address, as on a real bus. Transfers run on one worker thread per
-   endpoint (so each endpoint's data stays in order); completions are handed
-   to callbacks from libusb_handle_events*, which a pipe in the poll set
-   wakes. Hotplug callbacks report arrival and departure. */
+/* libusb-1.0 stand-in exposing only the virtual Mac's USB port (DFU, recovery, restore OS).
+   Transfers run on one worker thread per endpoint; completions wake libusb_handle_events* via pipe. */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -37,7 +24,7 @@ void hv_libusb_shim_attach(HvVirtioUsb *d) {
     g_log = getenv("HV_LIBUSB_LOG") != NULL;
 }
 
-/* ---- the device ---- */
+/* the device */
 
 struct libusb_device {
     int refs;
@@ -161,7 +148,7 @@ static void refresh(void) {
     pthread_mutex_unlock(&enum_mu);
 }
 
-/* ---- transfers ---- */
+/* transfers */
 
 typedef struct Xfer {
     struct libusb_transfer *t;
@@ -476,7 +463,7 @@ int libusb_get_next_timeout(libusb_context *ctx, struct timeval *tv) {
     return 1;
 }
 
-/* ---- synchronous API ---- */
+/* synchronous API */
 
 typedef struct {
     pthread_mutex_t mu;
@@ -550,7 +537,7 @@ int libusb_interrupt_transfer(libusb_device_handle *h, unsigned char ep, unsigne
     return bulkish(h, ep, data, len, done, timeout, LIBUSB_TRANSFER_TYPE_INTERRUPT);
 }
 
-/* ---- context, devices, descriptors ---- */
+/* context, devices, descriptors */
 
 int libusb_init(libusb_context **ctx) {
     if (ctx) *ctx = (libusb_context *)&g_usb;
@@ -573,7 +560,7 @@ int libusb_set_option(libusb_context *ctx, enum libusb_option o, ...) {
 int libusb_has_capability(uint32_t cap) { return cap == LIBUSB_CAP_HAS_CAPABILITY || cap == LIBUSB_CAP_HAS_HOTPLUG; }
 
 const struct libusb_version *libusb_get_version(void) {
-    static const struct libusb_version v = {1, 0, 27, 0, "", "https://libusb.info (TrilithVM stand-in)"};
+    static const struct libusb_version v = {1, 0, 27, 0, "", "Trilith libusb-1.0 shim"};
     return &v;
 }
 

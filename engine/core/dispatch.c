@@ -1031,7 +1031,7 @@ static int run_loop(HvCpu *cpu, int one) {
             park(cpu);
             return HV_EXIT_UNSUPPORTED;
         }
-        /* Remember it for indirect branches (not the tests' stop PC: that must reach us). */
+        /* Cache for indirect branches (skip stop_pc so stop breakpoints always reach dispatch). */
         /* EL0 tables only hold user VAs and EL1 tables kernel VAs, so each half has its own salt. */
         int kernel = b->flags & HV_BLOCK_EL1;
         if (m->chain && b->va != m->stop_pc && b->va != m->stop_pc2 && (int)((b->va >> 55) & 1) == kernel) {

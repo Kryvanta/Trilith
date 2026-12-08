@@ -111,7 +111,7 @@ typedef struct {
 
 static __thread Emit E; /* each CPU translates on its own thread, outside the translation lock */
 
-/* ---- encodings ---- */
+/* encodings */
 
 #define STR_X(t, n, off) (0xf9000000u | ((uint32_t)(off) / 8) << 10 | (n) << 5 | (t))
 #define LDR_X(t, n, off) (0xf9400000u | ((uint32_t)(off) / 8) << 10 | (n) << 5 | (t))
@@ -518,7 +518,7 @@ static void put_add_imm(Emit *e, int d, int n, int64_t imm) {
     if (a & 0xfff) put(e, op | (uint32_t)(a & 0xfff) << 10 | d << 5 | d);
 }
 
-/* ---- scratch registers ---- */
+/* scratch registers */
 
 /* Host registers that can be borrowed: any guest-allocated one, saved in cpu->spill. */
 /* Host x6, x7 and x15 hold no guest register (guest x6, x7, x15 live in the
@@ -575,7 +575,7 @@ static uint32_t slot_of(int reg) {
     return reg == 31 ? HV_CPU_SP : HV_CPU_X(reg);
 }
 
-/* ---- instruction groups ---- */
+/* instruction groups */
 
 static void translate_copy(Emit *e, uint32_t insn) {
     uint32_t fields = hv_gpr_fields(insn);

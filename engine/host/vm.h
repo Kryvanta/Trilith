@@ -8,9 +8,7 @@
 #include "disk.h"
 #include "vmapple.h"
 
-/* The virtual Mac as a host app drives it: build it from files, run it, feed
-   it input, stop it. The macOS command-line tool and the iOS app both use this;
-   graphics are the host's own business (Mac: hv_pvg_attach before starting). */
+/* Host-facing virtual Mac lifecycle: configure, boot, forward input, pause/resume, and stop. */
 typedef struct HvVmConfig {
     const char *rom;          /* AVPBooter.vmapple2.bin */
     const char *disk, *aux;   /* the root disk image and the auxiliary storage */
@@ -27,15 +25,14 @@ typedef struct HvVmConfig {
        model_id changes hw.model: experimental. Not applied to installer boots. */
     const char *serial, *model, *soc_name;
     const char *product_name, *model_id;
-    /* JIT memory the host already has (iOS: granted by a debugger), or NULL to map it here. */
+    /* Optional host-provided JIT memory (rx/rw pair), or NULL to allocate internally. */
     void *jit_rx, *jit_rw;
     size_t jit_bytes;         /* 0: 768 MB */
 } HvVmConfig;
 
 /* Returns 0, or -1 with a reason in err. */
 int hv_vm_create(const HvVmConfig *cfg, char *err, size_t errlen);
-/* After CPUs stop, detach backends and release the old machine. Borrowed iOS
-   JIT memory stays owned by the app and can be attached to the next machine. */
+/* After CPUs stop, detach backends and release the machine. Host-owned JIT memory stays intact. */
 void hv_vm_destroy(void);
 HvMachine *hv_vm_machine(void);
 HvVmapple *hv_vm_board(void);
@@ -98,7 +95,7 @@ const char *hv_vm_reason_name(int reason);
 
 /* Input from the host UI, any thread. Keys are Linux input codes (KEY_A = 30). */
 void hv_vm_key(uint16_t code, int down);
-void hv_vm_key_hid(uint8_t usage, int down); /* HID keyboard usage, which is what iOS reports for a hardware keyboard */
+void hv_vm_key_hid(uint8_t usage, int down); /* USB HID keyboard usage code */
 void hv_vm_mouse_move(int dx, int dy);
 void hv_vm_mouse_button(int button, int down); /* 0 left, 1 right, 2 middle */
 void hv_vm_mouse_wheel(int dy);

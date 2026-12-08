@@ -1,15 +1,7 @@
-/* Trilith: the JIT region (host/jit_region.h) on Android memfd.
- *
+/* Trilith: dual-mapped JIT region (host/jit_region.h) backed by Android memfd.
+ * Uses split R-X / RW- mappings by default, or anonymous RWX if TRILITH_JIT_RWX=1.
  * Copyright (C) 2026 the Trilith contributors.
- * Based on the engine's host/jit_region.c.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * Android lets an app make executable memory itself (untrusted_app may execmem: it is how
- * WebView's V8 and ART's own JIT work), so no debugger is needed. Two shapes, like iOS's:
- *  - split (default): one memfd mapped twice, R-X where code runs and RW- where it is written,
- *    the same shape as the engine's iOS build (rw_diff != 0). Nothing is ever writable and executable
- *    at one address.
- *  - rwx (TRILITH_JIT_RWX=1, or when memfd is refused): one anonymous RWX mapping, rw_diff 0.
  */
 #include "jit_region.h"
 

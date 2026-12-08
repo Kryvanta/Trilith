@@ -25,15 +25,8 @@ import java.util.Locale
 import kotlin.concurrent.thread
 
 /**
- * Updates and crash reports, as in iDesk and Olyvexis.
- *
- * Updates: looks at GitHub Releases (Kryvanta/Trilith) at launch and on return, at most hourly, unless turned off in
- * Config; "Check for updates" checks now. A newer release's APK is opened in the browser to download and install
- * (releases are signed with the same key, so machines and settings stay).
- *
- * Crashes: a Kotlin crash is written to a file; a native crash in the engine (the C core) is found through Android's
- * exit reasons. The next launch offers "Send report": a GitHub issue filled in with the report, the device and the
- * version, which the user reviews and submits. Nothing is sent automatically.
+ * GitHub Releases updater (in-app APK install via [UpdateFileProvider] with browser fallback) and
+ * crash reporter combining uncaught Kotlin exception files with Android exit reasons.
  */
 object AppUpdates {
     const val REPO = "Kryvanta/Trilith"
@@ -43,12 +36,20 @@ object AppUpdates {
 
     data class Release(val version: String, val page: String, val apk: String?)
 
+    sealed interface Step {
+        data class Downloading(val fraction: Float) : Step
+        data object Installing : Step
+    }
+
     @Volatile var available: Release? = null
         private set
     @Volatile var lastResult: String? = null
         private set
+    @Volatile var step: Step? = null
+        private set
     @Volatile private var checking = false
-    /** Called on the main thread after each check (Config refreshes its card). */
+    val isChecking: Boolean get() = checking
+    /** Called on the main thread after each check or download progress update. */
     var onChange: (() -> Unit)? = null
 
     fun version(context: Context): String =
@@ -56,6 +57,17 @@ object AppUpdates {
 
     fun automatic(context: Context) = prefs(context).getBoolean("auto", true)
     fun setAutomatic(context: Context, on: Boolean) = prefs(context).edit().putBoolean("auto", on).apply()
+    fun dismissed(context: Context): String? = prefs(context).getString("dismissed", null)
+    fun dismiss(context: Context, version: String) {
+        prefs(context).edit().putString("dismissed", version).apply()
+        onChange?.invoke()
+    }
+
+    fun stepText(context: Context): String? = when (val s = step) {
+        is Step.Downloading -> context.getString(R.string.update_downloading, (s.fraction * 100).toInt())
+        Step.Installing -> context.getString(R.string.update_installing)
+        null -> null
+    }
 
     fun checkIfDue(context: Context) {
         if (!automatic(context)) return
@@ -71,7 +83,7 @@ object AppUpdates {
             main.post {
                 checking = false
                 if (release == null) {
-                    lastResult = "Could not reach GitHub. Try again later."
+                    lastResult = app.getString(R.string.update_unreachable)
                     if (userAsked) toast(app, lastResult!!)
                 } else {
                     prefs(app).edit().putLong("last", System.currentTimeMillis()).apply()
@@ -79,11 +91,11 @@ object AppUpdates {
                     if (isNewer(release.version, current)) {
                         val isNew = available?.version != release.version
                         available = release
-                        lastResult = "Trilith ${release.version} is available."
-                        if (isNew || userAsked) toast(app, "$lastResult Config -> Update.")
+                        lastResult = app.getString(R.string.update_available, release.version)
+                        if (isNew || userAsked) toast(app, app.getString(R.string.update_available_toast, release.version))
                     } else {
                         available = null
-                        lastResult = "Trilith $current is the latest version."
+                        lastResult = app.getString(R.string.update_latest, current)
                         if (userAsked) toast(app, lastResult!!)
                     }
                 }
@@ -92,10 +104,108 @@ object AppUpdates {
         }
     }
 
-    /** Opens the release APK (or the release page) in the browser. */
+    /** Downloads the release APK with HTTPS redirect checks and launches Android's package installer. */
     fun download(context: Context) {
         val r = available ?: return
-        open(context, r.apk ?: r.page)
+        if (step != null) return
+        val app = context.applicationContext
+        val apkUrl = r.apk
+        if (apkUrl == null) {
+            open(app, r.page)
+            return
+        }
+        step = Step.Downloading(0f)
+        toast(app, app.getString(R.string.update_downloading_toast, r.version))
+        onChange?.invoke()
+        thread(name = "trilith-download") {
+            val updatesDir = File(app.cacheDir, "updates").apply { mkdirs() }
+            updatesDir.listFiles()?.forEach { old ->
+                if (old.name.endsWith(".apk") || old.name.endsWith(".part")) old.delete()
+            }
+            val partFile = File(updatesDir, "Trilith-${r.version}.apk.part")
+            val apkFile = File(updatesDir, "Trilith-${r.version}.apk")
+            var failure: String? = null
+            var conn: HttpURLConnection? = null
+            try {
+                var url = URL(apkUrl)
+                var hops = 0
+                while (true) {
+                    conn = (url.openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 30_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("User-Agent", "Trilith")
+                    }
+                    val code = conn.responseCode
+                    if (code in 300..399 && hops++ < 5) {
+                        val location = conn.getHeaderField("Location") ?: error("Missing redirect Location")
+                        val nextUrl = URL(url, location)
+                        require(nextUrl.protocol.equals("https", ignoreCase = true)) {
+                            "Refusing non-HTTPS redirect"
+                        }
+                        conn.disconnect()
+                        conn = null
+                        url = nextUrl
+                        continue
+                    }
+                    if (code != 200) error("HTTP $code")
+                    break
+                }
+                val active = checkNotNull(conn)
+                val total = active.contentLengthLong
+                var lastPct = -1
+                active.inputStream.use { input ->
+                    partFile.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var done = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            if (total > 0) {
+                                val pct = ((done * 100L) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    step = Step.Downloading(pct / 100f)
+                                    main.post { onChange?.invoke() }
+                                }
+                            }
+                        }
+                        out.flush()
+                    }
+                }
+                if (apkFile.exists()) apkFile.delete()
+                if (!partFile.renameTo(apkFile)) {
+                    partFile.copyTo(apkFile, overwrite = true)
+                    partFile.delete()
+                }
+            } catch (t: Throwable) {
+                failure = t.message ?: t.javaClass.simpleName
+            } finally {
+                conn?.disconnect()
+            }
+            main.post {
+                if (failure != null) {
+                    step = null
+                    partFile.delete()
+                    apkFile.delete()
+                    toast(app, app.getString(R.string.update_download_failed, failure))
+                    onChange?.invoke()
+                    return@post
+                }
+                step = Step.Installing
+                onChange?.invoke()
+                val uri = UpdateFileProvider.uriFor(app, apkFile)
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { app.startActivity(intent) }
+                    .onFailure { toast(app, app.getString(R.string.update_install_failed)) }
+                step = null
+                onChange?.invoke()
+            }
+        }
     }
 
     private fun fromApi(): Release? = runCatching {
@@ -155,7 +265,7 @@ object AppUpdates {
         return false
     }
 
-    // ------------------------------------------------------------ crashes
+    // Crash handling
 
     fun installCrashHandler(context: Context) {
         val file = File(context.applicationContext.filesDir, CRASH_FILE)
@@ -228,9 +338,9 @@ object AppUpdates {
         val report = takeLastReport(activity) ?: return
         AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Trilith")
-            .setMessage("Trilith closed unexpectedly last time. Send the report on GitHub so it can be fixed? You can read it before submitting.")
-            .setPositiveButton("Send report") { _, _ -> open(activity, issueUrl(activity, report)) }
-            .setNegativeButton("Copy error") { _, _ ->
+            .setMessage(activity.getString(R.string.crash_notice))
+            .setPositiveButton(activity.getString(R.string.crash_send)) { _, _ -> open(activity, issueUrl(activity, report)) }
+            .setNegativeButton(activity.getString(R.string.crash_copy)) { _, _ ->
                 activity.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Trilith crash", report))
             }
             .setNeutralButton("OK", null)
@@ -257,6 +367,27 @@ object AppUpdates {
             .appendQueryParameter("labels", "bug")
             .appendQueryParameter("body", body)
             .build().toString()
+    }
+
+    fun bugReportUrl(context: Context): String {
+        val v = version(context)
+        val device = "${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}) - Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})"
+        val body = """
+            |**Trilith:** $v
+            |**Thiết bị / Device:** $device
+            |**Mô tả lỗi / Description:**
+            |
+            |
+        """.trimMargin()
+        return Uri.parse("https://github.com/$REPO/issues/new").buildUpon()
+            .appendQueryParameter("title", "[Bug] Trilith $v")
+            .appendQueryParameter("labels", "bug")
+            .appendQueryParameter("body", body)
+            .build().toString()
+    }
+
+    fun openBugReport(context: Context) {
+        open(context, bugReportUrl(context))
     }
 
     private fun open(context: Context, url: String) {

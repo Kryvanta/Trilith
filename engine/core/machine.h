@@ -309,7 +309,7 @@ static inline HvBlock *hv_block_find(HvMachine *m, uint32_t h, uint64_t va, uint
 }
 
 int hv_machine_init(HvMachine *m, size_t jit_bytes);
-/* The same with JIT memory the host provides (iOS: the region a debugger granted and its writable alias). */
+/* Same as hv_machine_init using host-provided RX/RW JIT memory aliases. */
 int hv_machine_init_jit(HvMachine *m, void *rx, void *rw, size_t jit_bytes);
 void hv_machine_free(HvMachine *m);
 int hv_machine_add_ram(HvMachine *m, uint64_t pa, uint64_t size, void *host, int readonly);

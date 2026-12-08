@@ -1,6 +1,4 @@
-/* Trilith: what native/trilith-vm.c asks of the JIT layer (trilith-ios-jit.h),
- * without a debugger: one memfd mapped twice, R-X and RW-, made once per launch.
- *
+/* Trilith: memfd-backed dual-mapped JIT layer (trilith-jit.h).
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -12,7 +10,7 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
-#include "trilith-ios-jit.h"
+#include "trilith-jit.h"
 #include "os/proc.h"
 
 static TrilithDualMapping mapping;

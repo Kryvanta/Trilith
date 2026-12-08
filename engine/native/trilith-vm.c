@@ -14,7 +14,7 @@
 #include <string.h>
 
 #include "dispatch.h"
-#include "trilith-ios-jit.h"
+#include "trilith-jit.h"
 #include "net_slirp.h"
 #include "dns_proxy.h"
 #include "vm.h"

@@ -284,7 +284,7 @@ int hv_mem_decode(uint32_t insn, HvMemOp *op) {
     return 0;
 }
 
-/* ---- C-side access ---- */
+/* C-side access */
 
 int hv_vmem_xfer(HvCpu *cpu, uint64_t va, void *buf, uint32_t len, int write, int el, uint64_t pc) {
     uint8_t *b = buf;

@@ -8,7 +8,7 @@
 #include "machine.h"
 
 /* VMSAv8-64 stage 1 translation for the EL1&0 regime, 4 KB, 16 KB and 64 KB
-   granules, 48-bit VA and PA. There is no stage 2: TrilithVM is the hypervisor. */
+   granules, 48-bit VA and PA. There is no stage 2: Trilith is the hypervisor. */
 
 #define PAGE_MASK ((1ull << HV_TLB_PAGE_BITS) - 1)
 #define OA_MASK 0x0000ffffffffffffull
@@ -175,7 +175,7 @@ static int current_asid(HvCpu *cpu) {
     return (cpu->tcr_el1 >> 22) & 1 ? -1 : (int)(cpu->ttbr0_el1 >> 48);
 }
 
-/* ---- the (user id, page) set ---- */
+/* the (user id, page) set */
 
 static uint64_t ucode_key(uint32_t cid, uint64_t va) {
     return ((uint64_t)cid << 40 | ((va >> HV_TLB_PAGE_BITS) & 0xffffffffffull)) + 1; /* never 0, the empty slot */
@@ -1055,7 +1055,7 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
     return b->code;
 }
 
-/* ---- user TLB entries kept across process switches (HvTlbStash) ---- */
+/* user TLB entries kept across process switches (HvTlbStash) */
 
 /* Forget the stashed entries of address space asid (-1: all). Other CPUs call
    this on the target's stashes too, between reading and rechecking its

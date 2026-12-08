@@ -270,7 +270,7 @@ void dispatch_once_f(dispatch_once_t *pred, void *ctx, dispatch_function_t fn) {
 
 void dispatch_release(void *object) { (void)object; } /* queues and groups live as long as the process */
 
-/* ---- The block forms: a copied block run once, then released ---- */
+/* The block forms: a copied block run once, then released */
 static void run_block(void *b) {
     ((dispatch_block_t)b)();
     _Block_release(b);

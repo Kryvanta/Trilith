@@ -1,25 +1,7 @@
-/* Trilith: the GPU side of devices/pvg_lite.c on Vulkan.
- *
+/* Trilith: Vulkan GPU backend for devices/pvg_lite.c.
  * Copyright (C) 2026 the Trilith contributors.
- * The command and object layouts follow the engine's devices/pvg_metal.m;
- * pipelines are read by mtl_descriptor.c and shaders come from gpu/air2spv.
+ * Reads serialized Metal descriptors via mtl_descriptor.c and AIR->SPIR-V shaders via gpu/air2spv.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * This file owns hv_pvg_metal_* (the functions pvg_lite.c calls for its GPU side) and picks what stands
- * behind them:
- *   TRILITH_PVG_VULKAN=1    this replay (shaders from TRILITH_SPIRV_DIR: lib-HASH.spv and .refl, as
- *                         libair2spv writes them for the libraries the recorder kept)
- *   TRILITH_PVG_RECORD=DIR  the recorder (pvg_record.c)
- *   neither               no GPU side: pvg_lite completes every command itself, drawing nothing
- *
- * The first version of the replay, for the first frames:
- *  - an ordered worker waits for each Vulkan submission and signals its guest stamp on completion;
- *  - every image in VK_IMAGE_LAYOUT_GENERAL, a full barrier between passes and copies;
- *  - guest memory copied: buffers to host-visible Vulkan buffers when the guest wrote them, surfaces
- *    (the IOSurfaces windows and the screen live in) to images when the guest wrote them and back to guest
- *    memory when the GPU did, so the guest - and TRILITH_SHOT-style dumps - see what was drawn;
- *  - render pipelines and draws; tile and compute work is skipped (counted), as are private textures'
- *    contents in guest memory.
  */
 #include <dlfcn.h>
 #include <dispatch/dispatch.h>
@@ -63,7 +45,7 @@ static uint16_t ycbcr_virtual_plane(uint32_t fmt) {
     return is_ycbcr_codes_format(fmt) ? SURFACE_YCBCR_CODES : SURFACE_X420_RGB;
 }
 
-/* ---- Objects ---- */
+/* Objects */
 typedef struct Surf {
     uint64_t mapping;
     uint32_t w, h, fourcc, bpp, plane;
@@ -630,7 +612,7 @@ static void to_general(HvVulkan *v, VkImage img, VkFormat f) {
     oneshot_end(v, was);
 }
 
-/* ---- Freeing, once the GPU no longer uses them ---- */
+/* Freeing, once the GPU no longer uses them */
 enum { G_IMAGE, G_VIEW, G_BUFFER, G_MEMORY, G_SAMPLER, G_PIPE };
 
 static void destroy_pipe(HvVulkan *v, Pipe *p) {
@@ -789,7 +771,7 @@ static VkComponentMapping texture_swizzle(const uint8_t *s) {
 
 static int g_win_seen; /* debugging the stall: the window has been drawn */
 
-/* ---- Guest memory ---- */
+/* Guest memory */
 static void guest_buffer_copy(HvVulkan *v, uint32_t task, Obj *o, int to_guest) {
     int changed = 0;
     int waited = 0;
@@ -1375,7 +1357,7 @@ static void sync_shadow_to_surf(HvVulkan *v, Obj *o) {
     }
 }
 
-/* ---- Shaders ---- */
+/* Shaders */
 static uint32_t *read_file(const char *path, size_t *len) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -1803,7 +1785,7 @@ static VkPipeline variant(HvVulkan *v, Pipe *p, const VkFormat *formats, uint32_
     return x->pipeline;
 }
 
-/* ---- Objects from the guest's tables ---- */
+/* Objects from the guest's tables */
 static uint64_t fnv(const void *p, size_t n) {
     const uint8_t *b = p;
     uint64_t h = 0xcbf29ce484222325ull;
@@ -2277,7 +2259,7 @@ static void answer_info(HvVulkan *v, uint32_t task, uint32_t tag, const uint8_t 
     v->info_answered++;
 }
 
-/* ---- Replaying a command buffer ---- */
+/* Replaying a command buffer */
 typedef struct {
     Obj *pipe_obj;
     struct { Obj *o; uint64_t off; } vbuf[31], fbuf[31];
@@ -3080,7 +3062,7 @@ static void over_texture(HvVulkan *v, uint32_t task, Obj *o) {
     oneshot_end(v, was);
 }
 
-/* ---- Compute encoders (type 1) ---- */
+/* Compute encoders (type 1) */
 /* 200 {threadgroups, threads per group} and 202 {threads, threads per group}, MTLSizes of three u64. */
 static void dispatch(HvVulkan *v, CState *c, uint32_t task, uint32_t tag, const uint8_t *p, uint32_t size) {
     Pipe *pp = c->pipe_obj && c->pipe_obj->kind == 7 ? c->pipe_obj->pipe : NULL;
@@ -3214,9 +3196,8 @@ static void compute(HvVulkan *v, CState *c, uint32_t task, uint32_t tag, const u
     }
 }
 
-/* Metal also sends arrays of scissor rectangles and viewports (118/131). Its driver leaves a small
-   header before the array; pvg_metal.m finds it by taking the record size modulo the element size.
-   Our pipelines use one viewport, so apply the first rectangle, and report multi-viewport draws. */
+/* Guest driver prepends a small header before scissor/viewport arrays (118/131), located via
+   record_size % element_size. Our pipelines use one viewport, so apply the first rectangle. */
 static void set_scissor(State *s, const uint8_t *p) {
     uint64_t r[4];
     memcpy(r, p, sizeof r);
@@ -3300,7 +3281,7 @@ static void render(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uin
     }
 }
 
-/* A blit encoder's commands (pvg_metal.m's blit:): copies between buffers and textures, fills. */
+/* Blit encoder commands: buffer/texture copies, fills, and mipmap generation. */
 static void blit(HvVulkan *v, uint32_t task, uint32_t tag, const uint8_t *p, uint32_t size) {
     if (tag == 307 && size >= 4) { /* generate mipmaps */
         Obj *t = object(v, U32(0), task);
@@ -3808,7 +3789,7 @@ static int exec(HvVulkan *v, HvPvgLite *lite, uint32_t ch, uint32_t *cmd, const 
 }
 
 static int pick_vulkan_gpu(VkInstance inst, VkPhysicalDevice *out_phys, uint32_t *out_qfam, VkPhysicalDeviceProperties *out_props) {
-    /* Retry on VK_INCOMPLETE if the physical device list changes between count and fetch (adapted from mxhm11cr/WSM). */
+    /* Retry on VK_INCOMPLETE if the physical device list changes between count and fetch. */
     VkPhysicalDevice devs[16];
     uint32_t count = 0;
     uint32_t last_count = 0;
@@ -3866,7 +3847,7 @@ static int pick_vulkan_gpu(VkInstance inst, VkPhysicalDevice *out_phys, uint32_t
     return best_score >= 0 ? 0 : -1;
 }
 
-/* ---- Bringing Vulkan up ---- */
+/* Bringing Vulkan up */
 /* Shaders translated by an older air2spv stay in SPIRV_DIR (lib-*.spv, lib-*.refl) and are used again at the next
    boot: when the translator changes what it makes, they and the pipelines built from them are thrown away. */
 #define TRANSLATOR_VERSION "13 metal-air-expanded array-read wg-barrier"
@@ -4448,7 +4429,7 @@ static void update_frame(HvVulkan *v) {
     v->frame_ready = 1;
 }
 
-/* ---- hv_pvg_metal_* ---- */
+/* hv_pvg_metal_* backend entry points */
 typedef struct {
     int kind; /* 1 Vulkan, 2 recorder */
     HvVulkan *vk;

@@ -1,15 +1,6 @@
-/* Trilith: Apple's serialized Metal descriptors, as the guest's GPU driver sends them
- * (OBJ_SERIALIZED objects), read without Metal. The engine's iOS build hands pipelines to private Metal SPI;
- * the layout here was worked out from recorded samples, and the sampler and
- * depth/stencil layouts are the engine's own (devices/pvg_metal.m).
- *
+/* Trilith: parser for serialized guest GPU pipeline, sampler, and depth-stencil objects.
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * Every object is {u32 tag, u32 size, u32 ref, u32 length or data...}. Pipelines (tags 0xe render,
- * 0x33 tile, 0xb compute) are property lists: u8 count, then count x {u8 key, u8 length, value}, keys left
- * out holding Metal's default; a label string; and tables {u32 count, u32 offsets from the table} of
- * further property lists (vertex attributes, vertex buffer layouts, colour attachments).
  */
 #ifndef TRILITH_MTL_DESCRIPTOR_H
 #define TRILITH_MTL_DESCRIPTOR_H

@@ -40,13 +40,21 @@ class MacService : Service() {
             val cpus = intent.getIntExtra(EXTRA_CPUS, 2)
             val displayW = intent.getIntExtra(EXTRA_DISPLAY_WIDTH, 0)
             val displayH = intent.getIntExtra(EXTRA_DISPLAY_HEIGHT, 0)
+            val snapPath = intent.getStringExtra(EXTRA_SNAPSHOT_PATH)
+            val snapIdent = intent.getStringExtra(EXTRA_SNAPSHOT_IDENT)
+            activeDisplayW = displayW
+            activeDisplayH = displayH
             val appCtx = applicationContext
             lifecycleExecutor.execute {
                 val cur = TrilithCore.state()
                 if (cur != 0 && cur != 2) return@execute
                 MacConfig.syncBundledShaders(appCtx)
                 AppUpdates.recordVmMemory(appCtx, "Mac boot", ramMb, cpus)
-                val err = TrilithCore.boot(dir, ramMb, cpus, displayW, displayH)
+                val err = if (!snapPath.isNullOrEmpty() && !snapIdent.isNullOrEmpty()) {
+                    TrilithCore.resumeSnapshot(dir, ramMb, cpus, displayW, displayH, snapPath, snapIdent)
+                } else {
+                    TrilithCore.boot(dir, ramMb, cpus, displayW, displayH)
+                }
                 lastError = err
                 if (err != null) stopSelf()
             }
@@ -69,11 +77,19 @@ class MacService : Service() {
         const val EXTRA_CPUS = "cpus"
         const val EXTRA_DISPLAY_WIDTH = "displayWidth"
         const val EXTRA_DISPLAY_HEIGHT = "displayHeight"
+        const val EXTRA_SNAPSHOT_PATH = "snapshotPath"
+        const val EXTRA_SNAPSHOT_IDENT = "snapshotIdent"
         private const val BACKGROUND_PAUSE_DELAY_MS = 3000L
 
         @Volatile var lastError: String? = null
         @Volatile private var appInForeground = false
         @Volatile var autoPausedInBackground = false
+            private set
+        @Volatile var suspending = false
+            private set
+        @Volatile var activeDisplayW = 0
+            private set
+        @Volatile var activeDisplayH = 0
             private set
         @Volatile private var foregroundCallback: (() -> Unit)? = null
 
@@ -135,7 +151,7 @@ class MacService : Service() {
             appInForeground = false
             foregroundCallback = null
             cancelPendingPause()
-            if (!enabled || TrilithCore.state() != 1) return
+            if (suspending || !enabled || TrilithCore.state() != 1) return
             val appCtx = context.applicationContext
             val task = Runnable {
                 synchronized(pauseLock) { pendingPauseRunnable = null }
@@ -198,6 +214,36 @@ class MacService : Service() {
                     updateNotification(appCtx, paused = true)
                 }
                 if (onPaused != null) mainHandler.post { onPaused(err) }
+            }
+        }
+
+        fun suspendNow(
+            context: Context,
+            snapshotPath: String,
+            ident: String,
+            onDone: (String?) -> Unit
+        ) {
+            suspending = true
+            cancelPendingPause()
+            val appCtx = context.applicationContext
+            lifecycleExecutor.execute {
+                var err: String? = "No Mac is running."
+                try {
+                    val st = TrilithCore.state()
+                    if (st == 1 || st == 4) {
+                        err = TrilithCore.suspend(snapshotPath, ident)
+                        if (err == null) {
+                            autoPausedInBackground = false
+                            TrilithCore.stop()
+                            appCtx.stopService(Intent(appCtx, MacService::class.java))
+                        }
+                    }
+                } catch (t: Throwable) {
+                    err = t.message ?: "Suspend failed."
+                } finally {
+                    suspending = false
+                    mainHandler.post { onDone(err) }
+                }
             }
         }
     }

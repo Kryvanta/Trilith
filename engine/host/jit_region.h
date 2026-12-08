@@ -5,16 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* One executable region for translated blocks. Blocks are appended and never
-   freed one by one; the whole region is reset when it fills.
-
-   Two shapes. macOS: one MAP_JIT mapping, made writable per thread while code
-   is copied in (rw_diff is 0). iOS: an executable mapping granted by an external
-   debugger or helper plus a writable alias of the same pages
-   made with vm_remap; code is written through base + rw_diff and runs at base.
-   Everything outside this file and the final copy in the translator sees only
-   the executable addresses. HV_JIT_SPLIT=1 makes the macOS build use the iOS
-   shape, to test it. */
+/* Append-only executable region for translated blocks; resets as a whole when full.
+   Supports either a single RWX/MAP_JIT mapping (rw_diff == 0) or a split RX/RW alias pair
+   where code is written at base + rw_diff and executed at base. */
 typedef struct HvJitRegion {
     uint32_t *base;     /* executable addresses */
     intptr_t rw_diff;   /* writable alias = base + rw_diff (bytes), or 0 */

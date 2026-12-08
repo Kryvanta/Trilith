@@ -1,22 +1,6 @@
-/* Trilith: Apple's serialized Metal descriptors (mtl_descriptor.h).
- *
+/* Trilith: serialized Metal pipeline and state descriptor parser (mtl_descriptor.h).
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * Render pipeline (tag 0xe), as recorded from macOS 15's driver:
- *   top properties: 0 sections present (bit mask; 0x1f with a vertex descriptor, 0x19 without),
- *     1 vertex function ref, 2 fragment function ref, 3 offset of the vertex descriptor,
- *     8 offset of the colour attachments (offsets from the start of the data)
- *   label, NUL-terminated
- *   vertex descriptor: properties {0 offset of the attributes table, 1 offset of the layouts table}
- *     (from the descriptor's start); attributes {0 index, 1 format, 2 offset, 3 buffer};
- *     layouts {0 step function, 3 stride, (1 step rate)}, in buffer order
- *   colour attachments: {0 index, 1 pixel format, 2 blending, 3 src rgb, 4 dst rgb, 5 rgb op,
- *     6 src alpha, 7 dst alpha, 8 alpha op, 9 write mask}
- * Tile pipeline (0x33): top {0 sections, 1 tile function ref, 3 offset of the attachments}, label,
- *   attachments {0 index, 1 pixel format}. Compute (0xb): top {0 compute function ref}.
- * The tables are found where the offsets say, and also by shape (a count and increasing offsets), so a
- * key this has not seen yet does not lose the rest.
  */
 #include "mtl_descriptor.h"
 

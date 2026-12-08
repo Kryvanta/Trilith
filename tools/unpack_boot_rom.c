@@ -1,7 +1,5 @@
-/* Trilith: the boot ROM (AVPBooter.vmapple2.bin) out of the block of Apple's macOS 14.6.1
- * restore image that holds it, as ios/the engine/BootROM.swift does: the block is LZFSE, the file inside is
- * an APFS compressed file whose resource fork holds 64 KB pieces in LZVN (decoder ported from
- * BootROM.swift). Mac only for now (LZFSE from libcompression); the app will vendor lzfse.
+/* Trilith: extract AVPBooter.vmapple2.bin from the LZFSE block of Apple's macOS 14.6.1
+ * restore image (unpacks the APFS compressed resource fork LZVN chunks).
  * Usage: unpack_boot_rom BLOCK ROM
  * Copyright (C) 2026 the Trilith contributors. SPDX-License-Identifier: AGPL-3.0-or-later */
 #include <compression.h>

@@ -1,11 +1,6 @@
-/* Trilith: the JNI side of the first milestone.
- *
+/* Trilith JNI bridge and engine self-test (timer, JIT region, minimal HvMachine).
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * TrilithCore.selfTest() brings up the parts of the Trilith engine that do not need a guest:
- * the host timer, the JIT region (a block written and run), and an HvMachine with a CPU
- * and a little RAM. It returns a report for the app's screen and logcat.
  */
 #include <jni.h>
 #include <sys/syscall.h>
@@ -171,10 +166,10 @@ JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_hasShaderCompil
     return hv_pvg_air2spv_available() ? JNI_TRUE : JNI_FALSE;
 }
 
-/* ---- A virtual Mac from the app (trilith-vm.h, the same C API the iOS app uses) ---- */
+/* Virtual Mac VM lifecycle (trilith-vm.h). */
 #include <pthread.h>
 
-#include "trilith-ios-jit.h"
+#include "trilith-jit.h"
 #include "trilith-vm.h"
 #include "pvg_lite.h"
 
@@ -267,14 +262,30 @@ static int prewarm_jit_for_ram(int ram_mb) {
     return trilith_ios_jit_prewarm(512u << 20) ? 1 : 0;
 }
 
-/* Boots the Mac in folder dir (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid, as MacInstaller
-   keeps them). null when it runs, else why not. */
-JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env, jclass cls, jstring jdir, jint ram_mb,
-                                                                      jint cpus, jint external_width, jint external_height) {
-    (void)cls;
+/* Boots (or resumes from snapshot) the Mac in folder dir (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid).
+   Returns null when it runs, else why not. */
+static jstring boot_or_resume_jni(JNIEnv *env, jstring jdir, jint ram_mb, jint cpus,
+                                  jint external_width, jint external_height,
+                                  jstring jsnap, jstring jident) {
     jstring cpu_error = guest_cpu_error(env);
     if (cpu_error) return cpu_error;
     start_log_pump();
+    char snap_buf[1024] = "";
+    char ident_buf[1024] = "";
+    if (jsnap) {
+        const char *s = (*env)->GetStringUTFChars(env, jsnap, NULL);
+        if (s) {
+            snprintf(snap_buf, sizeof snap_buf, "%s", s);
+            (*env)->ReleaseStringUTFChars(env, jsnap, s);
+        }
+    }
+    if (jident) {
+        const char *s = (*env)->GetStringUTFChars(env, jident, NULL);
+        if (s) {
+            snprintf(ident_buf, sizeof ident_buf, "%s", s);
+            (*env)->ReleaseStringUTFChars(env, jident, s);
+        }
+    }
     const char *dir = jdir ? (*env)->GetStringUTFChars(env, jdir, NULL) : NULL;
     if (!dir) return (*env)->NewStringUTF(env, "Missing Mac folder path.");
     char rom[1024], disk[1024], aux[1024], ecid_path[1024], err[256] = "";
@@ -282,12 +293,8 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
     snprintf(disk, sizeof disk, "%s/disk.img", dir);
     snprintf(aux, sizeof aux, "%s/aux.img", dir);
     snprintf(ecid_path, sizeof ecid_path, "%s/disk.img.ecid", dir);
-    /* Guest RAM in a file, as the engine's iOS app does (Machines.swift, GuestMemory): Samsung's memory guard
-       ("Heimdall") kills an app past 4 GB of anonymous memory even with a foreground service, and a file's
-       pages are not counted as that. The file is unlinked once mapped. */
-    /* Not on flash, though: the kernel writes a mapped file's dirty pages back, and with macOS's RAM in one
-       that was 35 MB/s of writes for as long as the Mac ran (38 GB in a session), which slowed everything.
-       A memfd is the same shared mapping with no file under it (HV_RAM_FD: the engine maps that descriptor). A file "ram-on-flash" beside the disk image brings the file back. */
+    /* Guest RAM in a shared mapping: Samsung's memory guard ("Heimdall") kills an app past 4 GB
+       of anonymous memory, so a file or memfd (HV_RAM_FD) avoids the anonymous cap. */
     char ram_file[1024], ram_flag[1024];
     snprintf(ram_file, sizeof ram_file, "%s/guest-ram", dir);
     snprintf(ram_flag, sizeof ram_flag, "%s/ram-on-flash", dir);
@@ -390,11 +397,65 @@ JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env
     if (!prewarm_jit_for_ram(ram_mb)) return (*env)->NewStringUTF(env, "No JIT region.");
     pthread_mutex_lock(&ram_config_lock);
     int ram_fd = configure_guest_ram(ram_file, access(ram_flag, F_OK) ? "trilith-guest-ram" : NULL);
-    int rc = trilith_vm_boot(rom, disk, aux, ecid, 0, (uint64_t)ram_mb, cpus, err, sizeof err);
+    int rc = (snap_buf[0] && ident_buf[0])
+        ? trilith_vm_resume(rom, disk, aux, ecid, 0, (uint64_t)ram_mb, cpus, snap_buf, ident_buf, err, sizeof err)
+        : trilith_vm_boot(rom, disk, aux, ecid, 0, (uint64_t)ram_mb, cpus, err, sizeof err);
     release_ram_config(ram_fd);
     if (rc != 0)
         return (*env)->NewStringUTF(env, err[0] ? err : "The Mac did not start.");
     return NULL;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_boot(JNIEnv *env, jclass cls, jstring jdir, jint ram_mb,
+                                                                      jint cpus, jint external_width, jint external_height) {
+    (void)cls;
+    return boot_or_resume_jni(env, jdir, ram_mb, cpus, external_width, external_height, NULL, NULL);
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_resumeSnapshot(JNIEnv *env, jclass cls, jstring jdir,
+                                                                                jint ram_mb, jint cpus,
+                                                                                jint external_width, jint external_height,
+                                                                                jstring jsnap, jstring jident) {
+    (void)cls;
+    return boot_or_resume_jni(env, jdir, ram_mb, cpus, external_width, external_height, jsnap, jident);
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_suspend(JNIEnv *env, jclass cls,
+                                                                         jstring jpath, jstring jident) {
+    (void)cls;
+    const char *path = jpath ? (*env)->GetStringUTFChars(env, jpath, NULL) : NULL;
+    const char *ident = jident ? (*env)->GetStringUTFChars(env, jident, NULL) : NULL;
+    char err[256] = "";
+    int rc = -1;
+    if (path && ident && path[0] && ident[0]) {
+        rc = trilith_vm_suspend(path, ident, err, sizeof err);
+    } else {
+        snprintf(err, sizeof err, "Missing snapshot path or identity.");
+    }
+    if (path) (*env)->ReleaseStringUTFChars(env, jpath, path);
+    if (ident) (*env)->ReleaseStringUTFChars(env, jident, ident);
+    if (rc == 0) {
+        hv_pvg_vulkan_wake_frame();
+        return NULL;
+    }
+    return (*env)->NewStringUTF(env, err[0] ? err : "Could not suspend the Mac.");
+}
+
+JNIEXPORT jlongArray JNICALL Java_dev_kryvanta_trilith_TrilithCore_checkSnapshot(JNIEnv *env, jclass cls,
+                                                                                jstring jpath, jstring jident) {
+    (void)cls;
+    const char *path = jpath ? (*env)->GetStringUTFChars(env, jpath, NULL) : NULL;
+    const char *ident = jident ? (*env)->GetStringUTFChars(env, jident, NULL) : NULL;
+    uint64_t bytes = 0;
+    int64_t saved_at = 0;
+    int rc = (path && ident && path[0] && ident[0]) ? trilith_vm_saved_ok(path, ident, &bytes, &saved_at) : -1;
+    if (path) (*env)->ReleaseStringUTFChars(env, jpath, path);
+    if (ident) (*env)->ReleaseStringUTFChars(env, jident, ident);
+    if (rc != 0) return NULL;
+    jlong out[2] = {(jlong)bytes, (jlong)saved_at};
+    jlongArray arr = (*env)->NewLongArray(env, 2);
+    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, 2, out);
+    return arr;
 }
 
 JNIEXPORT jint JNICALL Java_dev_kryvanta_trilith_TrilithCore_state(JNIEnv *env, jclass cls) {
@@ -659,7 +720,7 @@ JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_wakeFrame(JNIEnv *e
     hv_pvg_vulkan_wake_frame();
 }
 
-/* ---- Input: the Mac's Magic Trackpad 2, its mouse buttons and its keyboard (trilith-vm.h) ---- */
+/* Input: the Mac's Magic Trackpad 2, its mouse buttons and its keyboard (trilith-vm.h) */
 JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_mouseMove(JNIEnv *env, jclass cls, jint dx, jint dy) {
     (void)env, (void)cls;
     trilith_vm_mouse_move(dx, dy);

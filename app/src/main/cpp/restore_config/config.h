@@ -1,8 +1,5 @@
-/* Trilith: the engine's third_party/restore_config/config.h for Android (Linux/bionic): the same,
-   without the BSD-only SO_NOSIGPIPE and net/if_dl.h. SPDX-License-Identifier: AGPL-3.0-or-later */
-/* TrilithVM: the build settings the vendored restore tools' configure scripts
-   would have produced, for macOS and iOS (no IOKit: libusb, which is
-   host/libusb_shim.c). */
+/* Trilith: configure-equivalent macros for vendored restore tools on Android (bionic/libusb_shim).
+ * SPDX-License-Identifier: AGPL-3.0-or-later */
 #define HAVE_MKSTEMP 1
 #define HAVE_STRSEP 1
 #define HAVE_REALPATH 1
@@ -13,8 +10,8 @@
 #define HAVE_ENUM_IDEVICE_CONNECTION_TYPE 1
 #define HAVE_REVERSE_PROXY 1
 #define HAVE_RESTORE_E_RECEIVE_TIMEOUT 1
-#define PACKAGE_URL "https://libimobiledevice.org"
-#define PACKAGE_BUGREPORT "https://github.com/libimobiledevice"
+#define PACKAGE_URL "https://github.com/Kryvanta/Trilith"
+#define PACKAGE_BUGREPORT "https://github.com/Kryvanta/Trilith/issues"
 #define HAVE_STRNDUP 1
 #define HAVE_STPCPY 1
 #define HAVE_VASPRINTF 1

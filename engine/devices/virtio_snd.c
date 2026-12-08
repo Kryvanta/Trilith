@@ -55,7 +55,7 @@ static void put32(uint8_t *p, uint32_t v) {
     memcpy(p, &v, 4);
 }
 
-/* ---- control queue ---- */
+/* control queue */
 
 static uint32_t control(HvVirtioSnd *d, const HvVirtqElem *e) {
     HvVirtio *v = &d->vio;
@@ -172,7 +172,7 @@ static uint32_t control(HvVirtioSnd *d, const HvVirtqElem *e) {
     return hv_virtq_write(v, e, 0, resp, rlen);
 }
 
-/* ---- transmit ---- */
+/* transmit */
 
 /* Copy waiting buffers' audio into the ring while there is room. Their data is
    still in guest memory, so copying can wait. */

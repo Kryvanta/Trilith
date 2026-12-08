@@ -1,17 +1,6 @@
-/* Trilith: the Darwin pieces the engine's portable engine uses, on Linux/bionic.
- *
+/* Trilith: Darwin compatibility layer on Linux/Bionic (24 MHz timer, mmap, unfair lock, futex).
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * Every shim header in this folder (mach/mach.h, os/lock.h, ...) includes this one, so
- * The engine's sources compile unchanged. What is here:
- *  - mach_absolute_time: the Arm generic timer, scaled to the 24 MHz the engine assumes
- *    (Apple silicon's timebase; the guest's CNTFRQ is 24 MHz too).
- *  - thread_info / mach ports: report "unknown", which the engine's statistics already handle.
- *  - vm_allocate / vm_deallocate: mmap. Mach memory entries fail, so the engine falls back to
- *    plain RAM (the iOS "outside the footprint" trick has no Android equivalent).
- *  - os_unfair_lock: a small spin-then-yield lock.
- *  - __ulock_wait / __ulock_wake: futexes (trilith_compat.c).
  */
 #ifndef TRILITH_COMPAT_H
 #define TRILITH_COMPAT_H
@@ -26,7 +15,7 @@
 extern "C" {
 #endif
 
-/* ---- Time ---- */
+/* Time */
 uint64_t trilith_absolute_time(void); /* 24 MHz ticks */
 static inline uint64_t mach_absolute_time(void) { return trilith_absolute_time(); }
 typedef struct { uint32_t numer, denom; } mach_timebase_info_data_t;
@@ -34,7 +23,7 @@ typedef mach_timebase_info_data_t *mach_timebase_info_t;
 /* 24 MHz: 125/3 ns a tick, as on Apple silicon. */
 static inline int mach_timebase_info(mach_timebase_info_t info) { info->numer = 125; info->denom = 3; return 0; }
 
-/* ---- Mach types and results ---- */
+/* Mach types and results */
 typedef int kern_return_t;
 typedef uint32_t mach_port_t;
 typedef mach_port_t task_t;
@@ -97,7 +86,7 @@ static inline kern_return_t mach_port_names(mach_port_t task, mach_port_name_arr
     return KERN_SUCCESS;
 }
 
-/* ---- Virtual memory ---- */
+/* Virtual memory */
 static inline kern_return_t vm_allocate(mach_port_t task, vm_address_t *addr, vm_size_t size, int flags) {
     (void)task, (void)flags;
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -128,12 +117,12 @@ static inline kern_return_t vm_map(mach_port_t task, vm_address_t *addr, vm_size
     return KERN_FAILURE;
 }
 
-/* ---- Instruction cache ---- */
+/* Instruction cache */
 static inline void sys_icache_invalidate(void *start, size_t len) {
     __builtin___clear_cache((char *)start, (char *)start + len);
 }
 
-/* ---- Locks and threads ---- */
+/* Locks and threads */
 typedef struct { uint32_t v; } os_unfair_lock;
 #define OS_UNFAIR_LOCK_INIT ((os_unfair_lock){0})
 static inline void os_unfair_lock_lock(os_unfair_lock *l) {
@@ -150,7 +139,7 @@ typedef enum {
 /* Later: setpriority() per thread, and pinning CPU threads to the big cores. */
 static inline int pthread_set_qos_class_self_np(qos_class_t q, int rel) { (void)q, (void)rel; return 0; }
 
-/* ---- Futex-backed ulock (trilith_compat.c) ---- */
+/* Futex-backed ulock (trilith_compat.c) */
 int __ulock_wait(uint32_t operation, void *addr, uint64_t value, uint32_t timeout_us);
 int __ulock_wake(uint32_t operation, void *addr, uint64_t wake_value);
 

@@ -1,19 +1,6 @@
-/* Trilith: the GPU side of devices/pvg_lite.c as a recorder, the first step of milestone 5.
- *
+/* Trilith: command recorder backend for devices/pvg_lite.c (TRILITH_PVG_RECORD=DIR).
  * Copyright (C) 2026 the Trilith contributors.
- * The command layout follows the engine's devices/pvg_metal.m.
  * SPDX-License-Identifier: AGPL-3.0-or-later
- *
- * With TRILITH_PVG_RECORD=DIR set, this stands in for the Metal replay: every command the guest's GPU driver
- * sends is decoded as pvg_metal.m decodes it, nothing is drawn, and each command is completed at once, so
- * the guest runs on as with the stub. What it keeps, to plan the Vulkan replay on real data:
- *   DIR/lib-HASH.metallib    each shader library macOS sends (AIR), once
- *   DIR/pipe-TAG-HASH.bin    each serialized pipeline / sampler / depth-stencil description, once
- *   DIR/surf-ID.ppm          a surface (IOSurface) as its pixels are in guest memory: those the swaps show, every
- *                            few seconds, and those textures are made over, once (TRILITH_PVG_SURFACES=0: none)
- *   DIR/objects.txt          task, ref, kind and (for libraries and descriptions) the file it was kept in
- *   DIR/summary.txt          object kinds, serialized tags, encoder types, render/compute/blit tags, swaps
- * android/pvg_vulkan.c owns hv_pvg_metal_* and hands work here when recording is asked for.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -73,9 +60,9 @@ static void keep(Recorder *m, const char *name, const void *data, size_t n) {
     close(fd);
 }
 
-/* ---- Surfaces: linear pixels in guest memory (macOS 15's description: u32 page list at 0, fourcc at 4,
+/* Surfaces: linear pixels in guest memory (macOS 15's description: u32 page list at 0, fourcc at 4,
    u64 allocation, width, height, row at 0x18..0x30, first byte at 0x60; the list is a u32 per 16 KB page,
-   physical address >> 12 with bit 0 meaning present). ---- */
+   physical address >> 12 with bit 0 meaning present). */
 static float half_to_float(uint16_t h) {
     uint32_t s = (uint32_t)(h >> 15) << 31, e = (h >> 10) & 31, m = h & 0x3ff, f;
     if (!e) f = m ? (s | ((m << 13) + (113u << 23))) : s; /* denormals: close enough for a picture */

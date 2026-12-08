@@ -24,7 +24,7 @@ object Desk {
     const val FAINT = 0xFF8E8E8E.toInt()
     const val ACCENT = 0xFF0A84FF.toInt()
     const val ACCENT_LIGHT = 0xFF409CFF.toInt()
-    const val ON_ACCENT = 0xFF000000.toInt()
+    const val ON_ACCENT = 0xFFFFFFFF.toInt()
     const val ACCENT_BG = 0x220A84FF
     const val GOOD = 0xFF30D158.toInt()
     const val GOOD_BG = 0x2230D158

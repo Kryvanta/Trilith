@@ -38,7 +38,7 @@
 static char root[PATH_MAX];
 static char agent_path[PATH_MAX];
 
-/* ---- the clipboard ---- */
+/* the clipboard */
 
 static pthread_mutex_t clip_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t clip_cond = PTHREAD_COND_INITIALIZER;
@@ -71,7 +71,7 @@ long hv_share_agent_seen(void) {
     return ago;
 }
 
-/* ---- connections ---- */
+/* connections */
 
 typedef struct Conn {
     int fd;
@@ -269,7 +269,7 @@ static int respond_empty(Conn *c, Request *r, int status, const char *reason) {
     return respond(c, r, status, reason, NULL, NULL, 0);
 }
 
-/* ---- paths ---- */
+/* paths */
 
 static int hex(int c) {
     if (c >= '0' && c <= '9') return c - '0';
@@ -310,7 +310,7 @@ static int local_path(const char *path, char *out, size_t cap) {
     return 0;
 }
 
-/* ---- the folder ---- */
+/* the folder */
 
 static void add_entry(Text *t, const char *url_path, const char *name, const struct stat *st, int is_root) {
     int dir = S_ISDIR(st->st_mode);
@@ -612,7 +612,7 @@ static int do_lock(Conn *c, Request *r) {
     return rc;
 }
 
-/* ---- /.trilith/ ---- */
+/* /.trilith/ */
 
 /* What "curl -s http://10.0.2.4/.trilith/install | sh" runs in macOS. */
 static const char install_script[] =
@@ -708,9 +708,8 @@ static const char install_clipboard_script[] =
     "launchctl bootstrap \"gui/$(id -u)\" \"$P\" </dev/null\n"
     "echo 'Trilith live clipboard sync is running. You can close this window.'\n";
 
-/* What "curl -s http://10.0.2.4/.trilith/lighten | sh" runs in macOS: less background work and drawing, for a Mac
-   whose CPUs are emulated. Launchd daemon list, MiniBuddy/UserAccountUpdater stamps, launchd override sync,
-   and shrink cleanup are adapted from mxhm11cr/WSM (Apache-2.0).
+/* What "curl -s http://10.0.2.4/.trilith/lighten | sh" runs in macOS: reduces background daemons and
+   compositor overhead for emulated CPUs, sets first-run stamps, and syncs launchd overrides.
    POSIX /bin/sh only; nothing reads the script's own stdin (sh is reading the script from it). */
 #define TRILITH_USER_JOBS \
     "com.apple.assistantd com.apple.assistant_service com.apple.assistant_cdmd com.apple.siri.context.service " \
@@ -906,7 +905,7 @@ static const char unlighten_script[] =
     "echo 'Log out and back in (or restart) for all of it to take effect.'\n";
 
 /* Removes installer leftovers, heavy MobileAssets, old logs, sleepimage, and APFS local snapshots
-   without touching font/system caches (adapted from mxhm11cr/WSM wsm-shrink.sh, Apache-2.0). */
+   without touching font or system caches. */
 #define TRILITH_SHRINK_BODY \
     "echo 'Reclaiming macOS disk space for Trilith...'\n" \
     "HAVE_SUDO=0\n" \
@@ -971,7 +970,7 @@ static const char shrink_compact_script[] =
     "fi\n";
 
 /* Installs .app, .dmg, .pkg/.mpkg, .zip, .xip, or .tar* from the shared folder or given paths,
-   with Gatekeeper/xattr/codesign/Xcode fixups (adapted from mxhm11cr/WSM wsm-install.sh, Apache-2.0). */
+   with Gatekeeper, xattr, codesign, and Xcode first-launch setup. */
 static const char install_app_script[] =
     "#!/bin/sh\n"
     "WORK=$(mktemp -d /tmp/trilith-install.XXXXXX) || exit 1\n"
@@ -1255,7 +1254,7 @@ static int serve_trilith(Conn *c, Request *r) {
     return respond_empty(c, r, 404, "Not Found");
 }
 
-/* ---- requests ---- */
+/* requests */
 
 static int header_is(const char *line, const char *name, const char **value) {
     size_t n = strlen(name);
