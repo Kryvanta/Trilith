@@ -15,7 +15,6 @@
 
 #include "dispatch.h"
 #include "trilith-jit.h"
-#include "net_slirp.h"
 #include "dns_proxy.h"
 #include "vm.h"
 #include "install.h"

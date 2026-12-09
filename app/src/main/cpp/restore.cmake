@@ -1,4 +1,4 @@
-# Trilith: the macOS installer's libraries (the engine's tools/build_ios_restore.sh, as CMake):
+# Trilith: the macOS installer's libraries:
 # libplist, libimobiledevice-glue, libusbmuxd, libimobiledevice, libtatsu, libirecovery, usbmuxd and
 # idevicerestore from the engine's third_party (upstream sources), Mbed TLS, libzip, and the engine's libusb
 # stand-in and install driver. HTTPS for the restore comes from android/curl_android.c.

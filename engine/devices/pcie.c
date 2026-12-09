@@ -2,8 +2,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-
-#include <stdlib.h>
 #include <string.h>
 
 #define PCI_COMMAND 0x04

@@ -3,7 +3,6 @@
 #include "../core/machine.h"
 #include "disk.h"
 
-#include <fcntl.h>
 #include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>

@@ -67,7 +67,7 @@ bool isSpirvTerminator(uint32_t op) {
     return (op >= 249 && op <= 255) || op == 4416;
 }
 
-// Port of gpu/spv_fix_merges.py
+// Reorders SPIR-V merge instructions before control-flow merge targets.
 bool fixSpirvMerges(std::vector<uint32_t> &w) {
     uint32_t head[5];
     std::vector<SpvInst> ins;
