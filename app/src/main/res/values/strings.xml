@@ -1,7 +1,10 @@
 <resources>
     <string name="tab_machines">Machines</string>
-    <string name="tab_get_os">Get MacOS</string>
+    <string name="tab_get_os">Get OS</string>
     <string name="tab_config">Config</string>
+    <string name="seg_system">System</string>
+    <string name="seg_display">Display</string>
+    <string name="seg_tools">Tools</string>
 
     <string name="config_virtual_mac">Virtual Mac</string>
     <string name="config_memory">Memory</string>

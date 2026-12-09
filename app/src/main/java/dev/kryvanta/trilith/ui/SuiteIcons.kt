@@ -1,8 +1,7 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
-package dev.kryvanta.trilith
+package dev.kryvanta.trilith.ui
 
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Paint
@@ -10,97 +9,16 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.drawable.Drawable
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
-import kotlin.math.roundToInt
 
-/** Pure Dark surfaces with the blue and status colors used by the phone controllers. */
-object Desk {
-    const val PAGE = 0xFF000000.toInt()
-    const val CARD = 0xFF101010.toInt()
-    const val RAISED = 0xFF212121.toInt()
-    const val TEXT = 0xFFFFFFFF.toInt()
-    const val DIM = 0xFFABABAB.toInt()
-    const val FAINT = 0xFF8E8E8E.toInt()
-    const val ACCENT = 0xFF0A84FF.toInt()
-    const val ACCENT_LIGHT = 0xFF409CFF.toInt()
-    const val ON_ACCENT = 0xFFFFFFFF.toInt()
-    const val ACCENT_BG = 0x220A84FF
-    const val GOOD = 0xFF30D158.toInt()
-    const val GOOD_BG = 0x2230D158
-    const val WARN = 0xFFFF9F0A.toInt()
-    const val WARN_BG = 0x22FF9F0A
-    const val BAD = 0xFFFF453A.toInt()
-    const val BAD_BG = 0x22FF453A
-    const val HAIRLINE = 0xFF262626.toInt()
-    const val GLASS_BG = 0xEA101010.toInt()
-    const val CONTROL_FILL = 0xFF292929.toInt()
-    const val CONTROL_ICON = 0xBFFFFFFF.toInt()
-    // Shared radius scale (dp), same values as Olyvexis DeskRadius and iDesk DeskStyle.
-    const val R_SMALL = 8f
-    const val R_CONTROL = 12f
-    const val R_SECTION = 16f
-    const val R_CARD = 22f
-    const val PAD_RADIUS = R_CARD
-    const val CONTROL_SIZE = 42f
-
-    fun dp(ctx: Context, value: Float): Int =
-        (value * ctx.resources.displayMetrics.density + 0.5f).roundToInt()
-
-    fun dpf(ctx: Context, value: Float): Float =
-        value * ctx.resources.displayMetrics.density
-
-    fun cardBg(
-        ctx: Context,
-        radiusDp: Float = R_CARD,
-        fill: Int = CARD,
-        stroke: Int = HAIRLINE,
-        strokeWidthDp: Float = 1f
-    ): GradientDrawable = GradientDrawable().apply {
-        shape = GradientDrawable.RECTANGLE
-        cornerRadius = dpf(ctx, radiusDp)
-        setColor(fill)
-        if (stroke != 0 && strokeWidthDp > 0f) {
-            setStroke(dp(ctx, strokeWidthDp).coerceAtLeast(1), stroke)
-        }
-    }
-
-    fun capsuleBg(
-        ctx: Context,
-        fill: Int = ACCENT,
-        stroke: Int = 0,
-        rippleColor: Int = 0x33FFFFFF
-    ): Drawable {
-        val base = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dpf(ctx, 999f)
-            setColor(fill)
-            if (stroke != 0) setStroke(dp(ctx, 1f).coerceAtLeast(1), stroke)
-        }
-        return RippleDrawable(ColorStateList.valueOf(rippleColor), base, base)
-    }
-
-    fun roundedRipple(
-        ctx: Context,
-        radiusDp: Float = R_CONTROL,
-        fill: Int = RAISED,
-        stroke: Int = 0,
-        rippleColor: Int = 0x33FFFFFF
-    ): Drawable {
-        val base = cardBg(ctx, radiusDp, fill, stroke, if (stroke != 0) 1f else 0f)
-        return RippleDrawable(ColorStateList.valueOf(rippleColor), base, base)
-    }
-}
-
-/** Minimal geometric vector icons for Trilith's Monolith UI. */
-object DeskIcons {
+/** Minimal geometric vector icons for Trilith Suite UI. */
+object SuiteIcons {
     enum class Kind {
         TRILITH, MAC, PLAY, SETTINGS, DOWNLOAD, EYE_SLASH, KEYBOARD, ZOOM_IN, ZOOM_OUT,
         INFO, POWER, CHEVRON_RIGHT, HIDE_KEYBOARD, SLIDERS
     }
 
-    fun icon(ctx: Context, kind: Kind, sizeDp: Float = 20f, tint: Int = Desk.TEXT): Drawable =
-        VectorIcon(kind, Desk.dp(ctx, sizeDp), tint)
+    fun icon(ctx: Context, kind: Kind, sizeDp: Float = 20f, tint: Int = SuiteTheme.TEXT): Drawable =
+        VectorIcon(kind, SuiteTheme.dp(ctx, sizeDp), tint)
 
     private class VectorIcon(
         private val kind: Kind,

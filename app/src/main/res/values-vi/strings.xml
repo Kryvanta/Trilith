@@ -1,7 +1,10 @@
 <resources>
     <string name="tab_machines">Máy ảo</string>
-    <string name="tab_get_os">Tải MacOS</string>
+    <string name="tab_get_os">Tải OS</string>
     <string name="tab_config">Cấu hình</string>
+    <string name="seg_system">Hệ thống</string>
+    <string name="seg_display">Hiển thị</string>
+    <string name="seg_tools">Công cụ</string>
 
     <string name="config_virtual_mac">Máy Mac ảo</string>
     <string name="config_memory">Bộ nhớ RAM</string>

@@ -45,6 +45,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import dev.kryvanta.trilith.privilege.TrilithPrivilegeManager
+import dev.kryvanta.trilith.ui.*
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -54,7 +55,7 @@ import kotlin.math.roundToInt
 /** Trilith Monolith UI: Machines + Get OS + Config hub and adaptive Session workspace. */
 class MainActivity : Activity() {
     private enum class Screen { HUB, SESSION }
-    private enum class HubTab { MACS, INSTALL, SETTINGS }
+    private enum class HubTab { MACHINES, GET_OS, CONFIG }
 
     private val ui = Handler(Looper.getMainLooper())
     private val frameThread = HandlerThread("Trilith frames")
@@ -64,8 +65,9 @@ class MainActivity : Activity() {
 
     private lateinit var macConfig: MacConfig
     private lateinit var installer: MacInstaller
-    private lateinit var installTabBuilder: InstallTabBuilder
-    private lateinit var settingsTabBuilder: SettingsTabBuilder
+    private lateinit var machinesTab: MachinesTab
+    private lateinit var getOsTab: GetOsTab
+    private lateinit var configTab: ConfigTab
     private lateinit var rootFrame: FrameLayout
     private var insetTop = 0
     private var insetBottom = 0
@@ -80,7 +82,8 @@ class MainActivity : Activity() {
     private lateinit var settingsScroll: ScrollView
     private lateinit var settingsContainer: LinearLayout
     private lateinit var previewImage: ImageView
-    private lateinit var previewPlaceholder: ImageView
+    private lateinit var previewPlaceholder: LinearLayout
+    private lateinit var previewPlaceholderSub: TextView
     private lateinit var heroStatusBadge: TextView
     private lateinit var heroResBadge: TextView
     private lateinit var macTitleView: TextView
@@ -141,7 +144,7 @@ class MainActivity : Activity() {
     @Volatile private var hasFrame = false
     private var lastVmState = -1
     private var currentScreen = Screen.HUB
-    private var currentTab = HubTab.MACS
+    private var currentTab = HubTab.MACHINES
     private var fullscreenZoom = false
     private var controlsHidden = false
     private var keyboardOpen = false
@@ -173,7 +176,7 @@ class MainActivity : Activity() {
         override fun onDisplayChanged(displayId: Int) { syncExternalDisplay() }
     }
 
-    private fun dp(value: Float) = Desk.dp(this, value)
+    private fun dp(value: Float) = SuiteTheme.dp(this, value)
 
     private val gpuProbe: Pair<Boolean, String> by lazy {
         val raw = runCatching { TrilithCore.gpuStatus() }.getOrDefault("NO:Unavailable")
@@ -199,7 +202,18 @@ class MainActivity : Activity() {
         ui.post { AppUpdates.offerCrashReport(this) }
         macConfig = MacConfig.selected(this)
         installer = MacInstaller(this)
-        installTabBuilder = InstallTabBuilder(
+        machinesTab = MachinesTab(
+            activity = this,
+            host = object : MachinesTab.Host {
+                override fun config(): MacConfig = macConfig
+                override fun onStartOrOpenSession() = this@MainActivity.onStartOrOpenSession()
+                override fun onOpenGetOs() = selectHubTab(HubTab.GET_OS)
+                override fun onOpenConfig() = selectHubTab(HubTab.CONFIG)
+                override fun onDismissUpdate(version: String) = AppUpdates.dismiss(this@MainActivity, version)
+                override fun onDownloadUpdate() = AppUpdates.download(this@MainActivity)
+            },
+        )
+        getOsTab = GetOsTab(
             activity = this,
             installer = installer,
             ui = ui,
@@ -210,18 +224,18 @@ class MainActivity : Activity() {
             onDoneToMacs = {
                 macConfig = MacConfig.selected(this)
                 buildSettingsContent()
-                selectHubTab(HubTab.MACS)
+                selectHubTab(HubTab.MACHINES)
             },
             onRefreshHub = { refreshHubUi() },
         )
-        settingsTabBuilder = SettingsTabBuilder(
+        configTab = ConfigTab(
             activity = this,
             ui = ui,
-            host = object : SettingsTabBuilder.Host {
+            host = object : ConfigTab.Host {
                 override fun config(): MacConfig = macConfig
                 override fun gpuProbe(): Pair<Boolean, String> = gpuProbe
                 override fun hasShaderCompiler(): Boolean = hasShaderCompiler
-                override fun isSettingsTabActive(): Boolean = currentTab == HubTab.SETTINGS
+                override fun isSettingsTabActive(): Boolean = currentTab == HubTab.CONFIG
                 override fun onConfigChanged() { refreshHubUi() }
                 override fun onRebuildSettings() { buildSettingsContent() }
                 override fun onOpenSharedFolder() { openSharedFolderManager() }
@@ -242,10 +256,10 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
-        setBarColors(Desk.PAGE, Desk.PAGE)
+        setBarColors(SuiteTheme.PAGE, SuiteTheme.NAV_BG)
 
         rootFrame = FrameLayout(this).apply {
-            setBackgroundColor(Desk.PAGE)
+            setBackgroundColor(SuiteTheme.PAGE)
             setOnApplyWindowInsetsListener { _, insets ->
                 val bars = systemInsets(insets)
                 insetTop = bars.top
@@ -279,257 +293,34 @@ class MainActivity : Activity() {
 
     private fun buildHubViews() {
         hubRoot = FrameLayout(this).apply {
-            setBackgroundColor(Desk.PAGE)
+            setBackgroundColor(SuiteTheme.PAGE)
         }
 
         // Machines Tab
-        val macsContent = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16f), dp(14f), dp(16f), dp(80f))
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        header.addView(ImageView(this).apply {
-            setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.TRILITH, 24f, Desk.ACCENT_LIGHT))
-        }, LinearLayout.LayoutParams(dp(26f), dp(26f)).apply { marginEnd = dp(10f) })
-        header.addView(TextView(this).apply {
-            text = "Trilith"
-            textSize = 26f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        macsContent.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14f) })
-
-        // Notice banner (hidden when not needed)
-        hubNotice = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Desk.BAD)
-            background = Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.BAD_BG, Desk.HAIRLINE)
-            setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
-            visibility = View.GONE
-        }
-        macsContent.addView(hubNotice, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12f) })
-
-        // Update banner (hidden unless a newer GitHub Release exists and isn't dismissed)
-        updateBanner = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = Desk.cardBg(this@MainActivity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
-            setPadding(dp(14f), dp(12f), dp(10f), dp(12f))
-            visibility = View.GONE
-        }
-        val updateBannerTexts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        updateBannerTitle = TextView(this).apply {
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-        }
-        updateBannerDetail = TextView(this).apply {
-            textSize = 12f
-            setTextColor(Desk.DIM)
-        }
-        updateBannerTexts.addView(updateBannerTitle)
-        updateBannerTexts.addView(updateBannerDetail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2f) })
-        updateBannerBtn = TextView(this).apply {
-            text = getString(R.string.update_action)
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.ON_ACCENT)
-            background = Desk.capsuleBg(this@MainActivity, Desk.ACCENT)
-            setPadding(dp(12f), dp(6f), dp(12f), dp(6f))
-            setOnClickListener { AppUpdates.download(this@MainActivity) }
-        }
-        val updateDismissBtn = TextView(this).apply {
-            text = "x"
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.DIM)
-            setPadding(dp(10f), dp(6f), dp(8f), dp(6f))
-            setOnClickListener {
-                AppUpdates.available?.let { r -> AppUpdates.dismiss(this@MainActivity, r.version) }
-            }
-        }
-        updateBanner.addView(updateBannerTexts, LinearLayout.LayoutParams(0, -2, 1f))
-        updateBanner.addView(updateBannerBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8f) })
-        updateBanner.addView(updateDismissBtn)
-        macsContent.addView(updateBanner, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12f) })
-
-        // Primary Machine Card
-        val heroCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
-            setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
-        }
-
-        val previewFrame = FrameLayout(this).apply {
-            background = Desk.cardBg(this@MainActivity, Desk.R_CONTROL, Desk.PAGE, 0)
-            clipToOutline = true
-            outlineProvider = roundedOutline(dp(12f).toFloat())
-            setOnClickListener {
-                val st = TrilithCore.state()
-                if (st == 1 || st == 3 || st == 4) onStartOrOpenSession()
-                else selectHubTab(HubTab.SETTINGS)
-            }
-        }
-        previewImage = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            visibility = View.GONE
-        }
-        previewPlaceholder = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER
-            setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.MAC, 42f, Desk.FAINT))
-        }
-        heroStatusBadge = TextView(this).apply {
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(9f), dp(4f), dp(9f), dp(4f))
-        }
-        heroResBadge = TextView(this).apply {
-            textSize = 11f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Desk.TEXT)
-            background = Desk.cardBg(this@MainActivity, Desk.R_SMALL, Desk.GLASS_BG, Desk.HAIRLINE)
-            setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
-        }
-        previewFrame.addView(previewImage, FrameLayout.LayoutParams(-1, -1))
-        previewFrame.addView(previewPlaceholder, FrameLayout.LayoutParams(-1, -1))
-        previewFrame.addView(heroStatusBadge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
-            marginStart = dp(10f)
-            topMargin = dp(10f)
-        })
-        previewFrame.addView(heroResBadge, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
-            marginEnd = dp(10f)
-            bottomMargin = dp(10f)
-        })
-        heroCard.addView(previewFrame, LinearLayout.LayoutParams(-1, dp(152f)))
-
-        // Machine Name + OS Subtitle
-        macTitleView = TextView(this).apply {
-            text = macConfig.displayName
-            textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        heroCard.addView(macTitleView, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = dp(12f)
-            leftMargin = dp(2f)
-            rightMargin = dp(2f)
-        })
-        heroSummary = TextView(this).apply {
-            textSize = 13f
-            setTextColor(Desk.DIM)
-        }
-        heroCard.addView(heroSummary, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = dp(2f)
-            leftMargin = dp(2f)
-            rightMargin = dp(2f)
-        })
-
-        // Split Action Row: Primary Blue Rounded-Rect Launch Button + Secondary Square Config Button
-        val actionRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        startButtonIcon = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_INSIDE
-        }
-        startButtonLabel = TextView(this).apply {
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        startButtonBox = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            addView(startButtonIcon, LinearLayout.LayoutParams(dp(16f), dp(16f)).apply { marginEnd = dp(8f) })
-            addView(startButtonLabel, LinearLayout.LayoutParams(-2, -2))
-            setOnClickListener { onStartOrOpenSession() }
-        }
-        val configSquareBtn = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER
-            setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.SLIDERS, 19f, Desk.TEXT))
-            background = Desk.roundedRipple(this@MainActivity, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
-            contentDescription = "Configure VM"
-            setOnClickListener { selectHubTab(HubTab.SETTINGS) }
-        }
-        actionRow.addView(startButtonBox, LinearLayout.LayoutParams(0, dp(48f), 1f).apply { marginEnd = dp(10f) })
-        actionRow.addView(configSquareBtn, LinearLayout.LayoutParams(dp(48f), dp(48f)))
-        heroCard.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) })
-
-        heroCard.addView(View(this).apply { setBackgroundColor(Desk.HAIRLINE) },
-            LinearLayout.LayoutParams(-1, 1).apply { topMargin = dp(14f) })
-        val telemetryStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun addTelemetryCol(label: String): TextView {
-            val col = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(8f), dp(12f), dp(8f), dp(12f))
-            }
-            col.addView(TextView(this).apply {
-                text = label
-                textSize = 11f
-                setTextColor(Desk.DIM)
-            })
-            val valTv = TextView(this).apply {
-                textSize = 16f
-                typeface = Typeface.DEFAULT
-                setTextColor(Desk.TEXT)
-                maxLines = 1
-            }
-            col.addView(valTv, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3f) })
-            telemetryStrip.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-            return valTv
-        }
-        ramTileValue = addTelemetryCol("RAM")
-        cpuTileValue = addTelemetryCol("CPUs")
-        diskTileValue = addTelemetryCol("Disk")
-        heroCard.addView(telemetryStrip, LinearLayout.LayoutParams(-1, -2))
-        macsContent.addView(heroCard, LinearLayout.LayoutParams(-1, -2))
-
-        val runtimeCard = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun addRuntimeRow(label: String, addDivider: Boolean): TextView {
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14f), dp(11f), dp(14f), dp(11f))
-            }
-            row.addView(TextView(this).apply {
-                text = label
-                textSize = 13f
-                setTextColor(Desk.DIM)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            val valTv = TextView(this).apply {
-                textSize = 13f
-                typeface = Typeface.DEFAULT
-                setTextColor(Desk.TEXT)
-                maxLines = 1
-            }
-            row.addView(valTv)
-            runtimeCard.addView(row)
-            if (addDivider) {
-                runtimeCard.addView(View(this).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
-            }
-            return valTv
-        }
-        osInfoValue = addRuntimeRow("Guest OS", true)
-        netInfoValue = addRuntimeRow("Network", true)
-        lastUsedTileValue = addRuntimeRow("Last run", false)
-        macsContent.addView(runtimeCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12f) })
-
-        otherMacsRow = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        macsContent.addView(otherMacsRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14f) })
-
-        macsScroll = ScrollView(this).apply {
-            defaultFocusHighlightEnabled = false
-            addView(macsContent)
-        }
+        val mv = machinesTab.build()
+        macsScroll = mv.scroll
+        hubNotice = mv.hubNotice
+        updateBanner = mv.updateBanner
+        updateBannerTitle = mv.updateBannerTitle
+        updateBannerDetail = mv.updateBannerDetail
+        updateBannerBtn = mv.updateBannerBtn
+        previewImage = mv.previewImage
+        previewPlaceholder = mv.previewPlaceholder
+        previewPlaceholderSub = mv.previewPlaceholderSub
+        heroStatusBadge = mv.heroStatusBadge
+        heroResBadge = mv.heroResBadge
+        macTitleView = mv.macTitleView
+        heroSummary = mv.heroSummary
+        startButtonBox = mv.startButtonBox
+        startButtonIcon = mv.startButtonIcon
+        startButtonLabel = mv.startButtonLabel
+        ramTileValue = mv.ramTileValue
+        cpuTileValue = mv.cpuTileValue
+        diskTileValue = mv.diskTileValue
+        osInfoValue = mv.osInfoValue
+        netInfoValue = mv.netInfoValue
+        lastUsedTileValue = mv.lastUsedTileValue
+        otherMacsRow = mv.otherMacsRow
         hubRoot.addView(macsScroll, FrameLayout.LayoutParams(-1, -1))
 
         // Get OS Tab
@@ -561,16 +352,16 @@ class MainActivity : Activity() {
         // Full-Width Docked Bottom Navigation Bar (Machines | Get OS | Config)
         val bottomDock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Desk.PAGE)
+            setBackgroundColor(SuiteTheme.NAV_BG)
         }
-        bottomDock.addView(View(this).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
+        bottomDock.addView(View(this).apply { setBackgroundColor(SuiteTheme.DIVIDER) }, LinearLayout.LayoutParams(-1, 1))
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
 
         data class TabHolder(val ind: View, val ic: ImageView, val tv: TextView)
-        fun makeDockTab(kind: DeskIcons.Kind, title: String, onClick: () -> Unit): TabHolder {
+        fun makeDockTab(kind: SuiteIcons.Kind, title: String, onClick: () -> Unit): TabHolder {
             val col = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -578,63 +369,63 @@ class MainActivity : Activity() {
                 setOnClickListener { onClick() }
             }
             val ind = View(this).apply {
-                background = Desk.cardBg(this@MainActivity, 99f, Desk.ACCENT_LIGHT, 0)
+                background = SuiteTheme.cardBg(this@MainActivity, 99f, SuiteTheme.ACCENT_LIGHT, 0)
             }
             col.addView(ind, LinearLayout.LayoutParams(dp(28f), dp(3f)).apply { bottomMargin = dp(6f) })
             val ic = ImageView(this).apply {
-                setImageDrawable(DeskIcons.icon(this@MainActivity, kind, 18f, Desk.DIM))
+                setImageDrawable(SuiteIcons.icon(this@MainActivity, kind, 20f, SuiteTheme.FAINT))
             }
-            col.addView(ic, LinearLayout.LayoutParams(dp(20f), dp(20f)).apply { bottomMargin = dp(2f) })
+            col.addView(ic, LinearLayout.LayoutParams(dp(20f), dp(20f)).apply { bottomMargin = dp(3f) })
             val tv = TextView(this).apply {
                 text = title
                 textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(Desk.DIM)
+                setTextColor(SuiteTheme.FAINT)
             }
             col.addView(tv, LinearLayout.LayoutParams(-2, -2))
-            tabRow.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            tabRow.addView(col, LinearLayout.LayoutParams(0, -1, 1f))
             return TabHolder(ind, ic, tv)
         }
 
-        val mTab = makeDockTab(DeskIcons.Kind.MAC, getString(R.string.tab_machines)) { selectHubTab(HubTab.MACS) }
-        val iTab = makeDockTab(DeskIcons.Kind.DOWNLOAD, getString(R.string.tab_get_os)) { selectHubTab(HubTab.INSTALL) }
-        val sTab = makeDockTab(DeskIcons.Kind.SETTINGS, getString(R.string.tab_config)) { selectHubTab(HubTab.SETTINGS) }
+        val mTab = makeDockTab(SuiteIcons.Kind.MAC, getString(R.string.tab_machines)) { selectHubTab(HubTab.MACHINES) }
+        val iTab = makeDockTab(SuiteIcons.Kind.DOWNLOAD, getString(R.string.tab_get_os)) { selectHubTab(HubTab.GET_OS) }
+        val sTab = makeDockTab(SuiteIcons.Kind.SETTINGS, getString(R.string.tab_config)) { selectHubTab(HubTab.CONFIG) }
         tabMacsInd = mTab.ind; tabMacsIcon = mTab.ic; tabMacsLabel = mTab.tv
         tabInstallInd = iTab.ind; tabInstallIcon = iTab.ic; tabInstallLabel = iTab.tv
         tabSettingsInd = sTab.ind; tabSettingsIcon = sTab.ic; tabSettingsLabel = sTab.tv
-        bottomDock.addView(tabRow, LinearLayout.LayoutParams(-1, -2))
+        bottomDock.addView(tabRow, LinearLayout.LayoutParams(-1, dp(60f)))
 
         hubRoot.addView(bottomDock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         refreshHubUi()
         val hasAnyDisk = macConfig.hasDisk || MacConfig.listMacs(this).any { it.hasDisk }
-        selectHubTab(if (hasAnyDisk) HubTab.MACS else HubTab.INSTALL)
+        selectHubTab(if (hasAnyDisk) HubTab.MACHINES else HubTab.GET_OS)
     }
 
     private fun buildSettingsContent() {
-        settingsTabBuilder.render(settingsContainer)
+        configTab.render(settingsContainer)
     }
 
     private fun buildInstallContent() {
-        installTabBuilder.render(installContainer)
+        getOsTab.render(installContainer)
     }
 
     private fun selectHubTab(tab: HubTab) {
         currentTab = tab
-        macsScroll.visibility = if (tab == HubTab.MACS) View.VISIBLE else View.GONE
-        installScroll.visibility = if (tab == HubTab.INSTALL) View.VISIBLE else View.GONE
-        settingsScroll.visibility = if (tab == HubTab.SETTINGS) View.VISIBLE else View.GONE
+        macsScroll.visibility = if (tab == HubTab.MACHINES) View.VISIBLE else View.GONE
+        installScroll.visibility = if (tab == HubTab.GET_OS) View.VISIBLE else View.GONE
+        settingsScroll.visibility = if (tab == HubTab.CONFIG) View.VISIBLE else View.GONE
 
-        fun styleTab(ind: View, ic: ImageView, tv: TextView, kind: DeskIcons.Kind, active: Boolean) {
+        fun styleTab(ind: View, ic: ImageView, tv: TextView, kind: SuiteIcons.Kind, active: Boolean) {
             ind.visibility = if (active) View.VISIBLE else View.INVISIBLE
-            ic.setImageDrawable(DeskIcons.icon(this, kind, 18f, if (active) Desk.ACCENT_LIGHT else Desk.DIM))
-            tv.setTextColor(if (active) Desk.ACCENT_LIGHT else Desk.DIM)
+            ic.setImageDrawable(SuiteIcons.icon(this, kind, 20f, if (active) SuiteTheme.ACCENT_LIGHT else SuiteTheme.FAINT))
+            tv.setTextColor(if (active) SuiteTheme.ACCENT_LIGHT else SuiteTheme.FAINT)
         }
-        styleTab(tabMacsInd, tabMacsIcon, tabMacsLabel, DeskIcons.Kind.MAC, tab == HubTab.MACS)
-        styleTab(tabInstallInd, tabInstallIcon, tabInstallLabel, DeskIcons.Kind.DOWNLOAD, tab == HubTab.INSTALL)
-        styleTab(tabSettingsInd, tabSettingsIcon, tabSettingsLabel, DeskIcons.Kind.SETTINGS, tab == HubTab.SETTINGS)
-        if (tab == HubTab.SETTINGS) onSettingsOpened?.invoke()
+        styleTab(tabMacsInd, tabMacsIcon, tabMacsLabel, SuiteIcons.Kind.MAC, tab == HubTab.MACHINES)
+        styleTab(tabInstallInd, tabInstallIcon, tabInstallLabel, SuiteIcons.Kind.DOWNLOAD, tab == HubTab.GET_OS)
+        styleTab(tabSettingsInd, tabSettingsIcon, tabSettingsLabel, SuiteIcons.Kind.SETTINGS, tab == HubTab.CONFIG)
+        if (tab == HubTab.CONFIG) onSettingsOpened?.invoke()
     }
 
     private fun refreshUpdateBanner() {
@@ -658,6 +449,7 @@ class MainActivity : Activity() {
         val shaders = macConfig.shaderCount()
 
         macTitleView.text = macConfig.displayName
+        previewPlaceholderSub.text = "arm64-v8a - ${macConfig.osTitle}"
         val (dw, dh) = macConfig.displaySize()
         heroResBadge.text = "${dw}x${dh} - ${macConfig.refreshHz()}Hz"
 
@@ -694,38 +486,38 @@ class MainActivity : Activity() {
         when {
             !hasDisk -> {
                 heroStatusBadge.text = getString(R.string.status_no_installer)
-                heroStatusBadge.setTextColor(Desk.WARN)
-                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
+                heroStatusBadge.setTextColor(SuiteTheme.DIM)
+                heroStatusBadge.background = SuiteTheme.cardBg(this, 999f, SuiteTheme.RAISED, 0)
             }
             state == 1 -> {
                 heroStatusBadge.text = "RUNNING"
-                heroStatusBadge.setTextColor(Desk.GOOD)
-                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.GOOD_BG, Desk.HAIRLINE)
+                heroStatusBadge.setTextColor(SuiteTheme.GOOD)
+                heroStatusBadge.background = SuiteTheme.cardBg(this, 999f, SuiteTheme.GOOD_BG, 0)
             }
             state == 4 -> {
                 heroStatusBadge.text = "PAUSED"
-                heroStatusBadge.setTextColor(Desk.WARN)
-                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
+                heroStatusBadge.setTextColor(SuiteTheme.WARN)
+                heroStatusBadge.background = SuiteTheme.cardBg(this, 999f, SuiteTheme.WARN_BG, 0)
             }
             activeSnapshot != null -> {
                 heroStatusBadge.text = getString(R.string.status_snapshot_ready)
-                heroStatusBadge.setTextColor(Desk.GOOD)
-                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.GOOD_BG, Desk.HAIRLINE)
+                heroStatusBadge.setTextColor(SuiteTheme.GOOD)
+                heroStatusBadge.background = SuiteTheme.cardBg(this, 999f, SuiteTheme.GOOD_BG, 0)
             }
             vkOk && (shaders > 0 || hasShaderCompiler) -> {
                 heroStatusBadge.text = "VULKAN READY"
-                heroStatusBadge.setTextColor(Desk.ACCENT_LIGHT)
-                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.ACCENT_BG, Desk.HAIRLINE)
+                heroStatusBadge.setTextColor(SuiteTheme.ACCENT_LIGHT)
+                heroStatusBadge.background = SuiteTheme.cardBg(this, 999f, SuiteTheme.ACCENT_BG, 0)
             }
             vkOk -> {
                 heroStatusBadge.text = "VULKAN · NO SHADERS"
-                heroStatusBadge.setTextColor(Desk.WARN)
-                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
+                heroStatusBadge.setTextColor(SuiteTheme.WARN)
+                heroStatusBadge.background = SuiteTheme.cardBg(this, 999f, SuiteTheme.WARN_BG, 0)
             }
             else -> {
                 heroStatusBadge.text = "CPU ONLY"
-                heroStatusBadge.setTextColor(Desk.WARN)
-                heroStatusBadge.background = Desk.cardBg(this, Desk.R_SMALL, Desk.WARN_BG, Desk.HAIRLINE)
+                heroStatusBadge.setTextColor(SuiteTheme.WARN)
+                heroStatusBadge.background = SuiteTheme.cardBg(this, 999f, SuiteTheme.WARN_BG, 0)
             }
         }
 
@@ -734,9 +526,9 @@ class MainActivity : Activity() {
         ramTileValue.text = "${macConfig.ramMb() / 1024} GB"
         ramTileValue.setTextColor(
             when (ramCheck.severity) {
-                MacConfig.RamSeverity.CRITICAL -> Desk.BAD
-                MacConfig.RamSeverity.WARN -> Desk.WARN
-                MacConfig.RamSeverity.OK -> Desk.TEXT
+                MacConfig.RamSeverity.CRITICAL -> SuiteTheme.BAD
+                MacConfig.RamSeverity.WARN -> SuiteTheme.WARN
+                MacConfig.RamSeverity.OK -> SuiteTheme.TEXT
             }
         )
         cpuTileValue.text = "${macConfig.cpus()}"
@@ -747,49 +539,47 @@ class MainActivity : Activity() {
 
         val canBoot = hasDisk && (state == 0 || state == 2) && !bootRequested
         val isActive = state == 1 || state == 3 || state == 4
-        val btnEnabled = isActive || canBoot
+        val needsInstall = !hasDisk && !isActive
+        val btnEnabled = isActive || canBoot || needsInstall
         startButtonBox.isEnabled = btnEnabled
         startButtonLabel.text = when {
             state == 1 -> getString(R.string.action_open_display)
             state == 4 -> getString(R.string.action_resume_mac)
             state == 3 -> getString(R.string.action_starting)
+            needsInstall -> getString(R.string.action_install_macos)
             activeSnapshot != null -> getString(R.string.action_resume_snapshot)
             else -> getString(R.string.action_launch_mac)
         }
-        startButtonBox.background = Desk.roundedRipple(this, Desk.R_CONTROL, if (btnEnabled) Desk.ACCENT else Desk.RAISED)
-        val fg = if (btnEnabled) Desk.ON_ACCENT else Desk.DIM
+        startButtonBox.background = SuiteTheme.roundedRipple(this, SuiteTheme.R_CONTROL, if (btnEnabled) SuiteTheme.ACCENT else SuiteTheme.RAISED)
+        val fg = if (btnEnabled) SuiteTheme.ON_ACCENT else SuiteTheme.DIM
         startButtonLabel.setTextColor(fg)
-        startButtonIcon.setImageDrawable(DeskIcons.icon(this, DeskIcons.Kind.PLAY, 16f, fg))
+        startButtonIcon.setImageDrawable(SuiteIcons.icon(this, SuiteIcons.Kind.PLAY, 13f, fg))
 
         val errorNotice = MacService.lastError
         when {
             errorNotice != null -> {
                 hubNotice.text = errorNotice
-                hubNotice.setTextColor(Desk.BAD)
-                hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, Desk.BAD_BG, Desk.HAIRLINE)
+                hubNotice.setTextColor(SuiteTheme.BAD)
+                hubNotice.background = SuiteTheme.cardBg(this, SuiteTheme.R_CONTROL, SuiteTheme.BAD_BG, SuiteTheme.HAIRLINE)
                 hubNotice.setOnClickListener(null)
                 hubNotice.visibility = View.VISIBLE
             }
             !hasDisk -> {
-                hubNotice.text = getString(R.string.notice_no_installer)
-                hubNotice.setTextColor(Desk.WARN)
-                hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, Desk.WARN_BG, Desk.HAIRLINE)
-                hubNotice.setOnClickListener { selectHubTab(HubTab.INSTALL) }
-                hubNotice.visibility = View.VISIBLE
+                hubNotice.visibility = View.GONE
             }
             !isActive && ramCheck.severity != MacConfig.RamSeverity.OK -> {
                 val crit = ramCheck.severity == MacConfig.RamSeverity.CRITICAL
                 hubNotice.text = "${ramCheck.summary}. ${ramCheck.detail} Tap to adjust memory."
-                hubNotice.setTextColor(if (crit) Desk.BAD else Desk.WARN)
-                hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, if (crit) Desk.BAD_BG else Desk.WARN_BG, Desk.HAIRLINE)
-                hubNotice.setOnClickListener { selectHubTab(HubTab.SETTINGS) }
+                hubNotice.setTextColor(if (crit) SuiteTheme.BAD else SuiteTheme.WARN)
+                hubNotice.background = SuiteTheme.cardBg(this, SuiteTheme.R_CONTROL, if (crit) SuiteTheme.BAD_BG else SuiteTheme.WARN_BG, SuiteTheme.HAIRLINE)
+                hubNotice.setOnClickListener { selectHubTab(HubTab.CONFIG) }
                 hubNotice.visibility = View.VISIBLE
             }
             !isActive && hasDisk && activeSnapshot != null -> {
                 val snapSize = MacConfig.formatBytesShort(activeSnapshot.bytes)
                 hubNotice.text = getString(R.string.snapshot_ready_notice, snapSize)
-                hubNotice.setTextColor(Desk.GOOD)
-                hubNotice.background = Desk.cardBg(this, Desk.R_CONTROL, Desk.GOOD_BG, Desk.HAIRLINE)
+                hubNotice.setTextColor(SuiteTheme.GOOD)
+                hubNotice.background = SuiteTheme.cardBg(this, SuiteTheme.R_CONTROL, SuiteTheme.GOOD_BG, SuiteTheme.HAIRLINE)
                 hubNotice.setOnClickListener {
                     SessionOverlay.showDiscardSnapshotConfirm(this) {
                         macConfig.deleteSnapshot()
@@ -825,14 +615,14 @@ class MainActivity : Activity() {
                     text = "Workstations"
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Desk.DIM)
+                    setTextColor(SuiteTheme.DIM)
                 }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6f); leftMargin = dp(4f) })
                 for (m in allMacs) {
                     if (m.id == macConfig.id) continue
                     val card = LinearLayout(this).apply {
                         orientation = LinearLayout.HORIZONTAL
                         gravity = Gravity.CENTER_VERTICAL
-                        background = Desk.roundedRipple(this@MainActivity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
+                        background = SuiteTheme.roundedRipple(this@MainActivity, SuiteTheme.R_SECTION, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
                         setPadding(dp(15f), dp(12f), dp(15f), dp(12f))
                         setOnClickListener {
                             if (TrilithCore.state() == 0 || TrilithCore.state() == 2) {
@@ -848,16 +638,16 @@ class MainActivity : Activity() {
                         text = m.displayName
                         textSize = 15f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(Desk.TEXT)
+                        setTextColor(SuiteTheme.TEXT)
                     })
                     col.addView(TextView(this).apply {
                         text = m.summaryLine()
                         textSize = 12f
-                        setTextColor(Desk.DIM)
+                        setTextColor(SuiteTheme.DIM)
                     })
                     card.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
                     card.addView(ImageView(this).apply {
-                        setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.CHEVRON_RIGHT, 16f, Desk.FAINT))
+                        setImageDrawable(SuiteIcons.icon(this@MainActivity, SuiteIcons.Kind.CHEVRON_RIGHT, 16f, SuiteTheme.FAINT))
                     })
                     otherMacsRow.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8f) })
                 }
@@ -891,7 +681,7 @@ class MainActivity : Activity() {
 
     private fun buildSessionViews() {
         sessionRoot = FrameLayout(this).apply {
-            setBackgroundColor(Desk.PAGE)
+            setBackgroundColor(SuiteTheme.PAGE)
             visibility = View.GONE
         }
 
@@ -926,7 +716,7 @@ class MainActivity : Activity() {
             text = "Booting macOS..."
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(Desk.DIM)
+            setTextColor(SuiteTheme.DIM)
             isClickable = false
             isFocusable = false
         }
@@ -987,9 +777,9 @@ class MainActivity : Activity() {
         // Upright Trackpad Deck + Click / Right-click buttons
         trackpadPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(this@MainActivity, Desk.PAD_RADIUS, Desk.RAISED, 0)
+            background = SuiteTheme.cardBg(this@MainActivity, SuiteTheme.PAD_RADIUS, SuiteTheme.RAISED, 0)
             clipToOutline = true
-            outlineProvider = roundedOutline(dp(Desk.PAD_RADIUS).toFloat())
+            outlineProvider = SuiteTheme.roundedOutline(dp(SuiteTheme.PAD_RADIUS).toFloat())
         }
         val padBox = FrameLayout(this)
         trackpadSurface = View(this).apply {
@@ -1023,13 +813,13 @@ class MainActivity : Activity() {
                     text = gesture
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Desk.DIM)
+                    setTextColor(SuiteTheme.DIM)
                     gravity = Gravity.CENTER
                 })
                 hint.addView(TextView(this).apply {
                     text = action
                     textSize = 11f
-                    setTextColor(Desk.FAINT)
+                    setTextColor(SuiteTheme.FAINT)
                 })
                 row.addView(hint, LinearLayout.LayoutParams(dp(106f), -2))
             }
@@ -1040,17 +830,17 @@ class MainActivity : Activity() {
         trackpadCompactLabel = TextView(this).apply {
             text = "Trackpad"
             textSize = 13f
-            setTextColor(Desk.FAINT)
+            setTextColor(SuiteTheme.FAINT)
             visibility = View.GONE
         }
         padBox.addView(trackpadCompactLabel, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
         trackpadPanel.addView(padBox, LinearLayout.LayoutParams(-1, 0, 1f))
-        trackpadPanel.addView(View(this).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
+        trackpadPanel.addView(View(this).apply { setBackgroundColor(SuiteTheme.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
 
         mouseButtonsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         mouseButtonsRow.addView(buildMouseButton("Click", 0), LinearLayout.LayoutParams(0, -1, 1f))
-        mouseButtonsRow.addView(View(this).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(1, -1))
+        mouseButtonsRow.addView(View(this).apply { setBackgroundColor(SuiteTheme.HAIRLINE) }, LinearLayout.LayoutParams(1, -1))
         mouseButtonsRow.addView(buildMouseButton("Right-click", 1), LinearLayout.LayoutParams(0, -1, 1f))
         trackpadPanel.addView(mouseButtonsRow, LinearLayout.LayoutParams(-1, dp(52f)))
         sessionRoot.addView(trackpadPanel)
@@ -1061,7 +851,7 @@ class MainActivity : Activity() {
 
         // Subtle top-right reveal handle when HUD is hidden
         revealHandle = View(this).apply {
-            background = Desk.cardBg(this@MainActivity, 99f, Desk.ACCENT, 0)
+            background = SuiteTheme.cardBg(this@MainActivity, 99f, SuiteTheme.ACCENT, 0)
             visibility = View.GONE
             setOnClickListener {
                 controlsHidden = false
@@ -1079,7 +869,7 @@ class MainActivity : Activity() {
 
         // Stopped overlay
         stoppedContainer = FrameLayout(this).apply {
-            setBackgroundColor(Desk.GLASS_BG)
+            setBackgroundColor(SuiteTheme.GLASS_BG)
             visibility = View.GONE
         }
         sessionRoot.addView(stoppedContainer, FrameLayout.LayoutParams(-1, -1))
@@ -1094,18 +884,18 @@ class MainActivity : Activity() {
         textSize = 15f
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
-        setTextColor(Desk.DIM)
+        setTextColor(SuiteTheme.DIM)
         setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    v.setBackgroundColor(Desk.RAISED)
+                    v.setBackgroundColor(SuiteTheme.RAISED)
                     (v as TextView).setTextColor(Color.WHITE)
                     TrilithCore.mouseButton(button, true)
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     v.setBackgroundColor(Color.TRANSPARENT)
-                    (v as TextView).setTextColor(Desk.DIM)
+                    (v as TextView).setTextColor(SuiteTheme.DIM)
                     TrilithCore.mouseButton(button, false)
                     Keys.StickyKeys.releaseAll()
                     true
@@ -1118,21 +908,21 @@ class MainActivity : Activity() {
     private fun buildSessionHud(): LinearLayout {
         val bar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Desk.PAGE)
+            setBackgroundColor(SuiteTheme.PAGE)
         }
         hudStatus = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(14f), 0, dp(14f), 0)
             addView(ImageView(this@MainActivity).apply {
-                setImageDrawable(DeskIcons.icon(this@MainActivity, DeskIcons.Kind.MAC, 18f, Desk.GOOD))
+                setImageDrawable(SuiteIcons.icon(this@MainActivity, SuiteIcons.Kind.MAC, 18f, SuiteTheme.GOOD))
             }, LinearLayout.LayoutParams(dp(18f), dp(18f)).apply { marginEnd = dp(8f) })
         }
         hudTitle = TextView(this).apply {
             text = macConfig.displayName
             textSize = 15f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(Desk.TEXT)
+            setTextColor(SuiteTheme.TEXT)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
         }
@@ -1140,8 +930,8 @@ class MainActivity : Activity() {
         hudTelemetry = TextView(this).apply {
             textSize = 11f
             typeface = Typeface.MONOSPACE
-            setTextColor(Desk.DIM)
-            background = Desk.capsuleBg(this@MainActivity, Desk.RAISED, 0, 0)
+            setTextColor(SuiteTheme.DIM)
+            background = SuiteTheme.capsuleBg(this@MainActivity, SuiteTheme.RAISED, 0, 0)
             setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
         }
         hudStatus.addView(hudTelemetry, LinearLayout.LayoutParams(-2, -2))
@@ -1151,31 +941,31 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
         }
 
-        fun addTool(kind: DeskIcons.Kind, desc: String, tint: Int = Desk.CONTROL_ICON, onClick: () -> Unit): ImageView {
+        fun addTool(kind: SuiteIcons.Kind, desc: String, tint: Int = SuiteTheme.CONTROL_ICON, onClick: () -> Unit): ImageView {
             val btn = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.CENTER
-                setImageDrawable(DeskIcons.icon(this@MainActivity, kind, 18f, tint))
-                background = Desk.capsuleBg(this@MainActivity, Desk.CONTROL_FILL)
+                setImageDrawable(SuiteIcons.icon(this@MainActivity, kind, 18f, tint))
+                background = SuiteTheme.capsuleBg(this@MainActivity, SuiteTheme.CONTROL_FILL)
                 contentDescription = desc
                 setOnClickListener { onClick() }
             }
-            row.addView(btn, LinearLayout.LayoutParams(dp(Desk.CONTROL_SIZE), dp(Desk.CONTROL_SIZE)).apply { marginStart = dp(2f) })
+            row.addView(btn, LinearLayout.LayoutParams(dp(SuiteTheme.CONTROL_SIZE), dp(SuiteTheme.CONTROL_SIZE)).apply { marginStart = dp(2f) })
             return btn
         }
 
-        addTool(DeskIcons.Kind.EYE_SLASH, "Hide HUD") {
+        addTool(SuiteIcons.Kind.EYE_SLASH, "Hide HUD") {
             controlsHidden = true
             toggleKeyboard(false)
             updateSessionLayout()
         }
-        addTool(DeskIcons.Kind.KEYBOARD, "Keyboard") {
+        addTool(SuiteIcons.Kind.KEYBOARD, "Keyboard") {
             toggleKeyboard(!keyboardOpen)
         }
-        hudZoomIcon = addTool(DeskIcons.Kind.ZOOM_IN, "Fullscreen") {
+        hudZoomIcon = addTool(SuiteIcons.Kind.ZOOM_IN, "Fullscreen") {
             fullscreenZoom = !fullscreenZoom
             updateSessionLayout()
         }
-        addTool(DeskIcons.Kind.INFO, "Details") {
+        addTool(SuiteIcons.Kind.INFO, "Details") {
             val up = if (sessionStartedMs > 0L) (System.currentTimeMillis() - sessionStartedMs) / 1000L else 0L
             SessionOverlay.showDetailsDialog(
                 this,
@@ -1190,7 +980,7 @@ class MainActivity : Activity() {
                 onOpenSharedFolder = { openSharedFolderManager() }
             ) { updateSessionLayout() }
         }
-        addTool(DeskIcons.Kind.POWER, "Shut down", Desk.BAD) {
+        addTool(SuiteIcons.Kind.POWER, "Shut down", SuiteTheme.BAD) {
             onPowerTapped()
         }
 
@@ -1212,7 +1002,7 @@ class MainActivity : Activity() {
             toggleKeyboard(false)
             hubRoot.visibility = View.VISIBLE
             sessionRoot.visibility = View.GONE
-            setBarColors(Desk.PAGE, Desk.PAGE)
+            setBarColors(SuiteTheme.PAGE, SuiteTheme.NAV_BG)
             refreshHubUi()
         } else {
             hudTitle.text = macConfig.displayName
@@ -1263,10 +1053,10 @@ class MainActivity : Activity() {
         val state = TrilithCore.state()
         val stopped = state == 2 && !bootRequested
 
-        sessionRoot.setBackgroundColor(if (isFullscreenMode) Color.BLACK else Desk.PAGE)
+        sessionRoot.setBackgroundColor(if (isFullscreenMode) Color.BLACK else SuiteTheme.PAGE)
         setBarColors(
-            status = if (isFullscreenMode) Color.BLACK else Desk.CARD,
-            navigation = if (keyboardOpen) Desk.PAGE else if (isFullscreenMode) Color.BLACK else Desk.PAGE,
+            status = if (isFullscreenMode) Color.BLACK else SuiteTheme.CARD,
+            navigation = if (keyboardOpen) SuiteTheme.PAGE else if (isFullscreenMode) Color.BLACK else SuiteTheme.PAGE,
         )
 
         val modBarH = if (keyboardOpen && !stopped) dp(46f) else 0
@@ -1280,9 +1070,9 @@ class MainActivity : Activity() {
             modifierBar.visibility = View.GONE
         }
 
-        val zoomIconKind = if (isFullscreenMode) DeskIcons.Kind.ZOOM_OUT else DeskIcons.Kind.ZOOM_IN
-        hudZoomIcon.setImageDrawable(DeskIcons.icon(this, zoomIconKind, 18f, if (fullscreenZoom) Desk.ON_ACCENT else Desk.CONTROL_ICON))
-        hudZoomIcon.background = Desk.capsuleBg(this, if (fullscreenZoom) Desk.ACCENT else Desk.CONTROL_FILL)
+        val zoomIconKind = if (isFullscreenMode) SuiteIcons.Kind.ZOOM_OUT else SuiteIcons.Kind.ZOOM_IN
+        hudZoomIcon.setImageDrawable(SuiteIcons.icon(this, zoomIconKind, 18f, if (fullscreenZoom) SuiteTheme.ON_ACCENT else SuiteTheme.CONTROL_ICON))
+        hudZoomIcon.background = SuiteTheme.capsuleBg(this, if (fullscreenZoom) SuiteTheme.ACCENT else SuiteTheme.CONTROL_FILL)
         hudStatus.visibility = if (isFullscreenMode) View.GONE else View.VISIBLE
 
         val showHud = !stopped && !controlsHidden && !keyboardOpen
@@ -1324,8 +1114,8 @@ class MainActivity : Activity() {
             val maxScreenH = if (keyboardOpen) (availH - modBarH - dp(24f)).coerceAtLeast(dp(140f)) else (availH * 0.44f).roundToInt()
             val desiredScreenH = (colW / aspect).roundToInt().coerceIn(dp(140f), maxScreenH)
 
-            displayContainer.background = Desk.cardBg(this, Desk.R_CONTROL, Color.BLACK, Desk.HAIRLINE)
-            displayContainer.outlineProvider = roundedOutline(dp(12f).toFloat())
+            displayContainer.background = SuiteTheme.cardBg(this, SuiteTheme.R_CONTROL, Color.BLACK, SuiteTheme.HAIRLINE)
+            displayContainer.outlineProvider = SuiteTheme.roundedOutline(dp(12f).toFloat())
             displayContainer.layoutParams = FrameLayout.LayoutParams(colW, desiredScreenH).apply {
                 leftMargin = insetLeft + sidePad
                 topMargin = dispTop
@@ -1536,7 +1326,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        if (currentTab == HubTab.INSTALL) buildInstallContent()
+        if (currentTab == HubTab.GET_OS) buildInstallContent()
         visible = true
         if (TrilithCore.state() == 4 && !hasFrame) {
             placeholder.text = "Resuming Mac..."
@@ -1589,8 +1379,8 @@ class MainActivity : Activity() {
             switchToScreen(Screen.HUB)
             return
         }
-        if (currentTab != HubTab.MACS) {
-            selectHubTab(HubTab.MACS)
+        if (currentTab != HubTab.MACHINES) {
+            selectHubTab(HubTab.MACHINES)
             return
         }
         super.onBackPressed()
@@ -1673,7 +1463,7 @@ class MainActivity : Activity() {
 
             if (currentScreen == Screen.HUB) {
                 refreshHubUi()
-                if (currentTab == HubTab.INSTALL && installer.isBusy) {
+                if (currentTab == HubTab.GET_OS && installer.isBusy) {
                     buildInstallContent()
                 }
             } else if (state == 1 && !previewCapturedForBoot && hasFrame &&
@@ -1861,9 +1651,9 @@ class MainActivity : Activity() {
         hudTelemetry.text = getString(R.string.session_telemetry, freeText, tempC)
         hudTelemetry.setTextColor(
             when {
-                tempC >= 46 || availMb < 800L -> Desk.BAD
-                tempC >= 42 || availMb < 1200L -> Desk.WARN
-                else -> Desk.DIM
+                tempC >= 46 || availMb < 800L -> SuiteTheme.BAD
+                tempC >= 42 || availMb < 1200L -> SuiteTheme.WARN
+                else -> SuiteTheme.DIM
             }
         )
     }
@@ -2040,11 +1830,6 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun roundedOutline(radiusPx: Float) = object : ViewOutlineProvider() {
-        override fun getOutline(view: View, outline: Outline) {
-            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
-        }
-    }
 
     companion object {
         const val SENTINEL = " "

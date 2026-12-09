@@ -1,5 +1,7 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
-package dev.kryvanta.trilith
+package dev.kryvanta.trilith.ui
+
+import dev.kryvanta.trilith.*
 
 import android.app.Activity
 import android.graphics.Typeface
@@ -14,7 +16,7 @@ import android.widget.TextView
 /**
  * Builds the Trilith "Get OS" / macOS restore & installer tab UI.
  */
-class InstallTabBuilder(
+class GetOsTab(
     private val activity: Activity,
     private val installer: MacInstaller,
     private val ui: Handler,
@@ -28,36 +30,36 @@ class InstallTabBuilder(
     private var installDeleteAfter = true
     private var installNameText = "Mac 2"
 
-    private fun dp(value: Float): Int = Desk.dp(activity, value)
+    private fun dp(value: Float): Int = SuiteTheme.dp(activity, value)
 
     fun render(installContainer: LinearLayout) {
         installContainer.removeAllViews()
         installContainer.addView(TextView(activity).apply {
             text = if (installer.isBusy) activity.getString(R.string.title_installing) else activity.getString(R.string.tab_get_os)
-            textSize = 26f
+            textSize = 24f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
+            setTextColor(SuiteTheme.TEXT)
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12f) })
 
         if (installer.phase != MacInstaller.Phase.IDLE) {
             val progCard = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.cardBg(activity, Desk.R_CARD, Desk.CARD, Desk.HAIRLINE)
+                background = SuiteTheme.cardBg(activity, SuiteTheme.R_CARD, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
                 setPadding(dp(16f), dp(16f), dp(16f), dp(16f))
             }
             progCard.addView(TextView(activity).apply {
                 text = installer.targetName
                 textSize = 20f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Desk.TEXT)
+                setTextColor(SuiteTheme.TEXT)
             })
             progCard.addView(TextView(activity).apply {
                 text = installer.statusMessage
                 textSize = 14f
                 setTextColor(when (installer.phase) {
-                    MacInstaller.Phase.FAILED -> Desk.BAD
-                    MacInstaller.Phase.DONE -> Desk.GOOD
-                    else -> Desk.DIM
+                    MacInstaller.Phase.FAILED -> SuiteTheme.BAD
+                    MacInstaller.Phase.DONE -> SuiteTheme.GOOD
+                    else -> SuiteTheme.DIM
                 })
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4f) })
 
@@ -78,20 +80,20 @@ class InstallTabBuilder(
                 progCard.addView(TextView(activity).apply {
                     text = detail
                     textSize = 13f
-                    setTextColor(Desk.ACCENT_LIGHT)
+                    setTextColor(SuiteTheme.ACCENT_LIGHT)
                 }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
             }
 
             val actionLabel = if (installer.isBusy) "Cancel" else "Done"
-            val actionBg = if (installer.isBusy) Desk.BAD_BG else Desk.ACCENT
-            val actionFg = if (installer.isBusy) Desk.BAD else Desk.ON_ACCENT
+            val actionBg = if (installer.isBusy) SuiteTheme.BAD_BG else SuiteTheme.ACCENT
+            val actionFg = if (installer.isBusy) SuiteTheme.BAD else SuiteTheme.ON_ACCENT
             progCard.addView(TextView(activity).apply {
                 text = actionLabel
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
                 setTextColor(actionFg)
-                background = Desk.capsuleBg(activity, actionBg)
+                background = SuiteTheme.capsuleBg(activity, actionBg)
                 setOnClickListener {
                     if (installer.isBusy) installer.cancel()
                     else {
@@ -108,10 +110,11 @@ class InstallTabBuilder(
 
         fun addHeading(label: String) {
             installContainer.addView(TextView(activity).apply {
-                text = label
-                textSize = 13f
+                text = label.uppercase(java.util.Locale.getDefault())
+                textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Desk.DIM)
+                letterSpacing = 0.08f
+                setTextColor(SuiteTheme.FAINT)
             }, LinearLayout.LayoutParams(-1, -2).apply {
                 topMargin = dp(8f)
                 bottomMargin = dp(6f)
@@ -119,10 +122,11 @@ class InstallTabBuilder(
             })
         }
 
-        addHeading("macOS")
+        addHeading("macOS Releases")
         val verCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(activity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
+            background = SuiteTheme.cardBg(activity, SuiteTheme.R_CARD, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
         }
         MacInstaller.RELEASES.forEachIndexed { idx, rel ->
             val selected = rel.id == selectedRelease.id
@@ -132,7 +136,13 @@ class InstallTabBuilder(
             val row = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(16f), dp(13f), dp(16f), dp(13f))
+                background = SuiteTheme.cardBg(
+                    activity,
+                    SuiteTheme.R_CONTROL,
+                    if (selected) SuiteTheme.ACCENT_BG else SuiteTheme.RAISED,
+                    if (selected) SuiteTheme.ACCENT else 0,
+                )
+                setPadding(dp(14f), dp(12f), dp(14f), dp(12f))
                 setOnClickListener {
                     selectedRelease = rel
                     render(installContainer)
@@ -141,9 +151,9 @@ class InstallTabBuilder(
             val textCol = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
             textCol.addView(TextView(activity).apply {
                 text = rel.name
-                textSize = 16f
+                textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Desk.TEXT)
+                setTextColor(SuiteTheme.TEXT)
             })
             val dlNote = when {
                 have -> "Downloaded · ${installer.formatGb(installer.imageFile(rel).length())}"
@@ -154,12 +164,12 @@ class InstallTabBuilder(
             textCol.addView(TextView(activity).apply {
                 text = dlNote
                 textSize = 12f
-                setTextColor(if (have) Desk.GOOD else Desk.DIM)
+                setTextColor(if (have) SuiteTheme.GOOD else SuiteTheme.DIM)
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2f) })
             textCol.addView(TextView(activity).apply {
                 text = rel.note
-                textSize = 12f
-                setTextColor(Desk.FAINT)
+                textSize = 11f
+                setTextColor(SuiteTheme.FAINT)
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(2f) })
             row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
 
@@ -168,7 +178,7 @@ class InstallTabBuilder(
                     text = "Delete"
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Desk.BAD)
+                    setTextColor(SuiteTheme.BAD)
                     setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
                     setOnClickListener {
                         installer.deleteDownload(rel)
@@ -179,30 +189,29 @@ class InstallTabBuilder(
             if (selected) {
                 row.addView(TextView(activity).apply {
                     text = "✓"
-                    textSize = 20f
+                    textSize = 16f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Desk.ACCENT_LIGHT)
-                    setPadding(dp(6f), 0, 0, 0)
+                    setTextColor(SuiteTheme.ACCENT_LIGHT)
+                    setPadding(dp(8f), 0, 0, 0)
                 })
             }
-            verCard.addView(row)
-            if (idx < MacInstaller.RELEASES.lastIndex) {
-                verCard.addView(android.view.View(activity).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
-            }
+            verCard.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                if (idx < MacInstaller.RELEASES.lastIndex) bottomMargin = dp(8f)
+            })
         }
         installContainer.addView(verCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12f) })
 
         addHeading("New Mac")
         val macCard = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(activity, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
+            background = SuiteTheme.cardBg(activity, SuiteTheme.R_CARD, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
             setPadding(dp(16f), dp(12f), dp(16f), dp(14f))
         }
         val nameInput = EditText(activity).apply {
             setText(installNameText)
             hint = "Mac name"
-            setHintTextColor(Desk.FAINT)
-            setTextColor(Desk.TEXT)
+            setHintTextColor(SuiteTheme.FAINT)
+            setTextColor(SuiteTheme.TEXT)
             textSize = 16f
             background = null
             setSingleLine(true)
@@ -213,7 +222,7 @@ class InstallTabBuilder(
             })
         }
         macCard.addView(nameInput)
-        macCard.addView(android.view.View(activity).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1).apply {
+        macCard.addView(android.view.View(activity).apply { setBackgroundColor(SuiteTheme.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1).apply {
             topMargin = dp(8f)
             bottomMargin = dp(10f)
         })
@@ -221,11 +230,11 @@ class InstallTabBuilder(
         macCard.addView(TextView(activity).apply {
             text = "Memory"
             textSize = 13f
-            setTextColor(Desk.DIM)
+            setTextColor(SuiteTheme.DIM)
         })
         val ramRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            background = Desk.cardBg(activity, Desk.R_CONTROL, Desk.PAGE, 0)
+            background = SuiteTheme.cardBg(activity, SuiteTheme.R_CONTROL, SuiteTheme.PAGE, 0)
             setPadding(dp(3f), dp(3f), dp(3f), dp(3f))
         }
         listOf(2048 to "2 GB", 3072 to "3 GB", 4096 to "4 GB", 6144 to "6 GB").forEach { (mb, label) ->
@@ -235,8 +244,8 @@ class InstallTabBuilder(
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(if (on) Desk.TEXT else Desk.DIM)
-                background = if (on) Desk.cardBg(activity, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE) else null
+                setTextColor(if (on) SuiteTheme.ON_ACCENT else SuiteTheme.DIM)
+                background = if (on) SuiteTheme.cardBg(activity, SuiteTheme.R_SMALL, SuiteTheme.ACCENT, 0) else null
                 setPadding(dp(4f), dp(8f), dp(4f), dp(8f))
                 setOnClickListener {
                     installRamMb = mb
@@ -253,7 +262,7 @@ class InstallTabBuilder(
             macCard.addView(TextView(activity).apply {
                 text = "${installRamCheck.summary}. ${installRamCheck.detail}"
                 textSize = 12f
-                setTextColor(if (installRamCheck.severity == MacConfig.RamSeverity.CRITICAL) Desk.BAD else Desk.WARN)
+                setTextColor(if (installRamCheck.severity == MacConfig.RamSeverity.CRITICAL) SuiteTheme.BAD else SuiteTheme.WARN)
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10f) })
         }
 
@@ -268,14 +277,14 @@ class InstallTabBuilder(
         delRow.addView(TextView(activity).apply {
             text = activity.getString(R.string.install_delete_after)
             textSize = 14f
-            setTextColor(Desk.TEXT)
+            setTextColor(SuiteTheme.TEXT)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         delRow.addView(TextView(activity).apply {
             text = activity.getString(if (installDeleteAfter) R.string.state_on else R.string.state_off)
             textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (installDeleteAfter) Desk.GOOD else Desk.DIM)
-            background = Desk.capsuleBg(activity, if (installDeleteAfter) Desk.GOOD_BG else Desk.RAISED, 0, 0)
+            setTextColor(if (installDeleteAfter) SuiteTheme.GOOD else SuiteTheme.DIM)
+            background = SuiteTheme.capsuleBg(activity, if (installDeleteAfter) SuiteTheme.GOOD_BG else SuiteTheme.RAISED, 0, 0)
             setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
         })
         macCard.addView(delRow)
@@ -288,11 +297,12 @@ class InstallTabBuilder(
 
         val installBtn = TextView(activity).apply {
             text = activity.getString(R.string.action_install_macos)
-            textSize = 16f
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(if (!busyVm && hasSpace) Desk.ON_ACCENT else Desk.DIM)
-            background = Desk.roundedRipple(activity, Desk.R_CONTROL, if (!busyVm && hasSpace) Desk.ACCENT else Desk.RAISED)
+            setTextColor(SuiteTheme.ON_ACCENT)
+            background = SuiteTheme.roundedRipple(activity, SuiteTheme.R_CONTROL, SuiteTheme.ACCENT)
+            alpha = if (!busyVm && hasSpace) 1f else 0.55f
             isEnabled = !busyVm && hasSpace
             setOnClickListener {
                 installer.startInstall(selectedRelease, installNameText, installRamMb, installCpus, installDeleteAfter) { ok, _ ->
@@ -317,7 +327,7 @@ class InstallTabBuilder(
             }
             textSize = 12f
             gravity = Gravity.CENTER
-            setTextColor(if (hasSpace) Desk.DIM else Desk.WARN)
+            setTextColor(if (hasSpace) SuiteTheme.DIM else SuiteTheme.WARN)
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8f) })
     }
 }

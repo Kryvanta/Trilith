@@ -1,5 +1,7 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
-package dev.kryvanta.trilith
+package dev.kryvanta.trilith.ui
+
+import dev.kryvanta.trilith.*
 
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -30,16 +32,16 @@ object SessionOverlay {
         val bar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Desk.PAGE)
-            setPadding(Desk.dp(ctx, 6f), Desk.dp(ctx, 5f), Desk.dp(ctx, 6f), Desk.dp(ctx, 5f))
+            setBackgroundColor(SuiteTheme.NAV_BG)
+            setPadding(SuiteTheme.dp(ctx, 6f), SuiteTheme.dp(ctx, 5f), SuiteTheme.dp(ctx, 6f), SuiteTheme.dp(ctx, 5f))
         }
         val modifierViews = LinkedHashMap<Int, TextView>()
 
         fun updateModifierUi() {
             for ((code, view) in modifierViews) {
                 val active = Keys.StickyKeys.isDown(code)
-                view.background = Desk.roundedRipple(ctx, Desk.R_CONTROL, if (active) Desk.ACCENT else Desk.RAISED)
-                view.setTextColor(if (active) Color.WHITE else Desk.TEXT)
+                view.background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, if (active) SuiteTheme.ACCENT else SuiteTheme.RAISED)
+                view.setTextColor(if (active) Color.WHITE else SuiteTheme.TEXT)
             }
         }
 
@@ -54,19 +56,19 @@ object SessionOverlay {
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(Desk.TEXT)
-                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
+                setTextColor(SuiteTheme.TEXT)
+                background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED)
                 setOnTouchListener { v, ev ->
                     when (ev.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
-                            v.background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
+                            v.background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.ACCENT)
                             (v as TextView).setTextColor(Color.WHITE)
                             TrilithCore.key(code, true)
                             true
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            v.background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
-                            (v as TextView).setTextColor(Desk.TEXT)
+                            v.background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED)
+                            (v as TextView).setTextColor(SuiteTheme.TEXT)
                             TrilithCore.key(code, false)
                             Keys.StickyKeys.releaseAll()
                             true
@@ -75,8 +77,8 @@ object SessionOverlay {
                     }
                 }
             }
-            bar.addView(btn, LinearLayout.LayoutParams(0, Desk.dp(ctx, 36f), 1f).apply {
-                marginEnd = Desk.dp(ctx, 4f)
+            bar.addView(btn, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 36f), 1f).apply {
+                marginEnd = SuiteTheme.dp(ctx, 4f)
             })
         }
 
@@ -86,16 +88,16 @@ object SessionOverlay {
                 textSize = 14f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(Desk.TEXT)
-                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
+                setTextColor(SuiteTheme.TEXT)
+                background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED)
                 setOnClickListener {
                     Keys.StickyKeys.toggle(code)
                     updateModifierUi()
                 }
             }
             modifierViews[code] = btn
-            bar.addView(btn, LinearLayout.LayoutParams(0, Desk.dp(ctx, 36f), 1f).apply {
-                marginEnd = Desk.dp(ctx, 4f)
+            bar.addView(btn, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 36f), 1f).apply {
+                marginEnd = SuiteTheme.dp(ctx, 4f)
             })
         }
 
@@ -111,12 +113,12 @@ object SessionOverlay {
 
         val hideBtn = ImageView(ctx).apply {
             scaleType = ImageView.ScaleType.CENTER
-            setImageDrawable(DeskIcons.icon(ctx, DeskIcons.Kind.HIDE_KEYBOARD, 18f, Desk.TEXT))
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED)
+            setImageDrawable(SuiteIcons.icon(ctx, SuiteIcons.Kind.HIDE_KEYBOARD, 18f, SuiteTheme.TEXT))
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED)
             contentDescription = "Hide keyboard"
             setOnClickListener { onHideKeyboard() }
         }
-        bar.addView(hideBtn, LinearLayout.LayoutParams(0, Desk.dp(ctx, 36f), 1f))
+        bar.addView(hideBtn, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 36f), 1f))
         updateModifierUi()
         return bar to { Keys.StickyKeys.removeListener(syncListener) }
     }
@@ -130,19 +132,19 @@ object SessionOverlay {
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
-            setPadding(Desk.dp(ctx, 24f), Desk.dp(ctx, 24f), Desk.dp(ctx, 24f), Desk.dp(ctx, 22f))
+            background = SuiteTheme.cardBg(ctx, SuiteTheme.R_CARD, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
+            setPadding(SuiteTheme.dp(ctx, 24f), SuiteTheme.dp(ctx, 24f), SuiteTheme.dp(ctx, 24f), SuiteTheme.dp(ctx, 22f))
         }
         card.addView(ImageView(ctx).apply {
-            setImageDrawable(DeskIcons.icon(ctx, DeskIcons.Kind.POWER, 28f, Desk.TEXT))
-        }, LinearLayout.LayoutParams(Desk.dp(ctx, 34f), Desk.dp(ctx, 34f)).apply {
-            bottomMargin = Desk.dp(ctx, 12f)
+            setImageDrawable(SuiteIcons.icon(ctx, SuiteIcons.Kind.POWER, 28f, SuiteTheme.TEXT))
+        }, LinearLayout.LayoutParams(SuiteTheme.dp(ctx, 34f), SuiteTheme.dp(ctx, 34f)).apply {
+            bottomMargin = SuiteTheme.dp(ctx, 12f)
         })
         card.addView(TextView(ctx).apply {
             text = "Mac stopped"
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
+            setTextColor(SuiteTheme.TEXT)
         })
         card.addView(TextView(ctx).apply {
             text = if (reason.isNullOrBlank()) {
@@ -152,31 +154,31 @@ object SessionOverlay {
             }
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(Desk.DIM)
+            setTextColor(SuiteTheme.DIM)
         }, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = Desk.dp(ctx, 6f)
-            bottomMargin = Desk.dp(ctx, 18f)
+            topMargin = SuiteTheme.dp(ctx, 6f)
+            bottomMargin = SuiteTheme.dp(ctx, 18f)
         })
         card.addView(TextView(ctx).apply {
             text = "Launch macOS"
             textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Desk.ON_ACCENT)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
+            setTextColor(SuiteTheme.ON_ACCENT)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.ACCENT)
             setOnClickListener { onRestart() }
-        }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 48f)).apply {
-            bottomMargin = Desk.dp(ctx, 10f)
+        }, LinearLayout.LayoutParams(-1, SuiteTheme.dp(ctx, 48f)).apply {
+            bottomMargin = SuiteTheme.dp(ctx, 10f)
         })
         card.addView(TextView(ctx).apply {
             text = "Close"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Desk.TEXT)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
+            setTextColor(SuiteTheme.TEXT)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED, SuiteTheme.HAIRLINE)
             setOnClickListener { onBackToMacs() }
-        }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 44f)))
+        }, LinearLayout.LayoutParams(-1, SuiteTheme.dp(ctx, 44f)))
         return card
     }
 
@@ -204,49 +206,49 @@ object SessionOverlay {
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Desk.PAGE)
-            setPadding(Desk.dp(ctx, 18f), Desk.dp(ctx, 18f), Desk.dp(ctx, 18f), Desk.dp(ctx, 18f))
+            setBackgroundColor(SuiteTheme.PAGE)
+            setPadding(SuiteTheme.dp(ctx, 18f), SuiteTheme.dp(ctx, 18f), SuiteTheme.dp(ctx, 18f), SuiteTheme.dp(ctx, 18f))
         }
         root.addView(TextView(ctx).apply {
             text = "Details"
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
-        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = Desk.dp(ctx, 12f) })
+            setTextColor(SuiteTheme.TEXT)
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = SuiteTheme.dp(ctx, 12f) })
 
         fun addInfoCard(title: String, rows: List<Pair<String, String>>) {
             root.addView(TextView(ctx).apply {
                 text = title
                 textSize = 12f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(Desk.DIM)
+                setTextColor(SuiteTheme.DIM)
             }, LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = Desk.dp(ctx, 8f)
-                bottomMargin = Desk.dp(ctx, 6f)
+                topMargin = SuiteTheme.dp(ctx, 8f)
+                bottomMargin = SuiteTheme.dp(ctx, 6f)
             })
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.cardBg(ctx, Desk.R_SECTION)
+                background = SuiteTheme.cardBg(ctx, SuiteTheme.R_SECTION)
             }
             rows.forEachIndexed { idx, (k, v) ->
                 val row = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(Desk.dp(ctx, 15f), Desk.dp(ctx, 11f), Desk.dp(ctx, 15f), Desk.dp(ctx, 11f))
+                    setPadding(SuiteTheme.dp(ctx, 15f), SuiteTheme.dp(ctx, 11f), SuiteTheme.dp(ctx, 15f), SuiteTheme.dp(ctx, 11f))
                 }
                 row.addView(TextView(ctx).apply {
                     text = k
                     textSize = 14f
-                    setTextColor(Desk.TEXT)
+                    setTextColor(SuiteTheme.TEXT)
                 }, LinearLayout.LayoutParams(0, -2, 1f))
                 row.addView(TextView(ctx).apply {
                     text = v
                     textSize = 14f
-                    setTextColor(Desk.DIM)
+                    setTextColor(SuiteTheme.DIM)
                 })
                 card.addView(row)
                 if (idx < rows.lastIndex) {
-                    card.addView(View(ctx).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
+                    card.addView(View(ctx).apply { setBackgroundColor(SuiteTheme.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
                 }
             }
             root.addView(card)
@@ -272,16 +274,16 @@ object SessionOverlay {
         root.addView(TextView(ctx).apply {
             text = "macOS uses virtual Ethernet over the Android connection. Pair Bluetooth keyboards and mice in Android to use them in the Mac session."
             textSize = 11f
-            setTextColor(Desk.FAINT)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Desk.dp(ctx, 6f) })
+            setTextColor(SuiteTheme.FAINT)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = SuiteTheme.dp(ctx, 6f) })
 
         lateinit var dialog: AlertDialog
 
         fun addActionCard(label: String, subtitle: String, tint: Int, action: () -> Unit) {
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.roundedRipple(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
-                setPadding(Desk.dp(ctx, 15f), Desk.dp(ctx, 13f), Desk.dp(ctx, 15f), Desk.dp(ctx, 13f))
+                background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_SECTION, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
+                setPadding(SuiteTheme.dp(ctx, 15f), SuiteTheme.dp(ctx, 13f), SuiteTheme.dp(ctx, 15f), SuiteTheme.dp(ctx, 13f))
                 setOnClickListener { action() }
             }
             card.addView(TextView(ctx).apply {
@@ -293,15 +295,15 @@ object SessionOverlay {
             card.addView(TextView(ctx).apply {
                 text = subtitle
                 textSize = 12f
-                setTextColor(Desk.DIM)
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Desk.dp(ctx, 3f) })
-            root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Desk.dp(ctx, 10f) })
+                setTextColor(SuiteTheme.DIM)
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = SuiteTheme.dp(ctx, 3f) })
+            root.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = SuiteTheme.dp(ctx, 10f) })
         }
 
         addActionCard(
             "Bluetooth settings",
             "Pair a keyboard or mouse with Android.",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             try {
                 ctx.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
@@ -314,7 +316,7 @@ object SessionOverlay {
         addActionCard(
             "Shared folder (10.0.2.4)",
             "Import Android files for macOS Finder or save files macOS put in the shared WebDAV drive.",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             dialog.dismiss()
             onOpenSharedFolder()
@@ -323,7 +325,7 @@ object SessionOverlay {
         addActionCard(
             "Mount shared folder in macOS",
             "Focus Terminal on macOS first; mounts http://10.0.2.4/ as a network drive in Finder.",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             dialog.dismiss()
             root.postDelayed({ Keys.typeSlowly(SharedFolder.MOUNT_CMD) }, 350L)
@@ -332,7 +334,7 @@ object SessionOverlay {
         addActionCard(
             "Paste clipboard into Mac",
             "Pushes Android clipboard to the guest bridge and types it into macOS (US layout).",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             val clip = cm.primaryClip
@@ -349,7 +351,7 @@ object SessionOverlay {
         addActionCard(
             "Enable live clipboard sync",
             "Focus Terminal on macOS first; installs a background LaunchAgent for automatic two-way Android <-> macOS clipboard sync.",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             dialog.dismiss()
             root.postDelayed({ Keys.typeSlowly(SharedFolder.CLIPBOARD_AGENT_CMD) }, 350L)
@@ -358,7 +360,7 @@ object SessionOverlay {
         addActionCard(
             "Install apps from shared folder",
             "Focus Terminal on macOS first; mounts http://10.0.2.4/ and installs .dmg, .pkg, .zip, or .app bundles with Gatekeeper and signature fixups.",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             dialog.dismiss()
             root.postDelayed({ Keys.typeSlowly(SharedFolder.INSTALL_APP_CMD) }, 350L)
@@ -367,7 +369,7 @@ object SessionOverlay {
         addActionCard(
             "Type Lighter macOS command",
             "Focus Terminal on macOS first; swaps the video wallpaper for a still one, trims idle background daemons, and reduces Spotlight/logging overhead to cut lag and heat.",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             dialog.dismiss()
             root.postDelayed({ Keys.typeSlowly(LIGHTEN_CMD) }, 350L)
@@ -376,7 +378,7 @@ object SessionOverlay {
         addActionCard(
             "Reclaim macOS disk space",
             "Focus Terminal on macOS first; removes install leftovers, heavy AI/Siri assets, old logs, and local snapshots to free storage (use /.trilith/shrink-compact for full sparse compaction).",
-            Desk.ACCENT_LIGHT
+            SuiteTheme.ACCENT_LIGHT
         ) {
             dialog.dismiss()
             root.postDelayed({ Keys.typeSlowly(SHRINK_CMD) }, 350L)
@@ -386,7 +388,7 @@ object SessionOverlay {
             addActionCard(
                 ctx.getString(R.string.action_suspend_save),
                 "Pause macOS, save CPU and RAM state to disk for instant resume later, and return to Hub.",
-                Desk.GOOD
+                SuiteTheme.GOOD
             ) {
                 dialog.dismiss()
                 onSuspend()
@@ -396,18 +398,18 @@ object SessionOverlay {
         root.addView(TextView(ctx).apply {
             text = "Gestures: tap to click · 2-finger tap to right-click · hold to drag · 4-finger tap shows hidden controls · volume keys click."
             textSize = 12f
-            setTextColor(Desk.FAINT)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Desk.dp(ctx, 12f) })
+            setTextColor(SuiteTheme.FAINT)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = SuiteTheme.dp(ctx, 12f) })
 
         val scroll = ScrollView(ctx).apply {
-            setBackgroundColor(Desk.PAGE)
+            setBackgroundColor(SuiteTheme.PAGE)
             addView(root)
         }
         dialog = AlertDialog.Builder(ctx)
             .setView(scroll)
             .setPositiveButton("Done") { d, _ -> d.dismiss(); onResetControlsHint() }
             .create()
-        dialog.window?.setBackgroundDrawable(Desk.cardBg(ctx, Desk.R_CARD, Desk.PAGE, Desk.HAIRLINE))
+        dialog.window?.setBackgroundDrawable(SuiteTheme.cardBg(ctx, SuiteTheme.R_CARD, SuiteTheme.PAGE, SuiteTheme.HAIRLINE))
         dialog.show()
     }
 
@@ -421,34 +423,34 @@ object SessionOverlay {
         val sharedRoot = SharedFolder.dir(ctx)
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Desk.PAGE)
-            setPadding(Desk.dp(ctx, 18f), Desk.dp(ctx, 18f), Desk.dp(ctx, 18f), Desk.dp(ctx, 18f))
+            setBackgroundColor(SuiteTheme.PAGE)
+            setPadding(SuiteTheme.dp(ctx, 18f), SuiteTheme.dp(ctx, 18f), SuiteTheme.dp(ctx, 18f), SuiteTheme.dp(ctx, 18f))
         }
         root.addView(TextView(ctx).apply {
             text = ctx.getString(R.string.shared_folder_title)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
+            setTextColor(SuiteTheme.TEXT)
         })
         val urlBadge = TextView(ctx).apply {
             text = SharedFolder.WEBDAV_URL
             textSize = 13f
             typeface = Typeface.MONOSPACE
-            setTextColor(Desk.ACCENT_LIGHT)
-            background = Desk.roundedRipple(ctx, Desk.R_SMALL, Desk.CARD, Desk.HAIRLINE)
-            setPadding(Desk.dp(ctx, 10f), Desk.dp(ctx, 6f), Desk.dp(ctx, 10f), Desk.dp(ctx, 6f))
+            setTextColor(SuiteTheme.ACCENT_LIGHT)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_SMALL, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
+            setPadding(SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 6f), SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 6f))
             setOnClickListener {
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                 cm?.setPrimaryClip(ClipData.newPlainText("Trilith WebDAV", SharedFolder.WEBDAV_URL))
                 Toast.makeText(ctx, ctx.getString(R.string.shared_url_copied), Toast.LENGTH_SHORT).show()
             }
         }
-        root.addView(urlBadge, LinearLayout.LayoutParams(-2, -2).apply { topMargin = Desk.dp(ctx, 8f) })
+        root.addView(urlBadge, LinearLayout.LayoutParams(-2, -2).apply { topMargin = SuiteTheme.dp(ctx, 8f) })
         root.addView(TextView(ctx).apply {
             text = ctx.getString(R.string.shared_finder_hint)
             textSize = 12f
-            setTextColor(Desk.DIM)
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = Desk.dp(ctx, 6f) })
+            setTextColor(SuiteTheme.DIM)
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = SuiteTheme.dp(ctx, 6f) })
 
         val listContainer = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         fun rebuildList() {
@@ -458,56 +460,56 @@ object SessionOverlay {
                 listContainer.addView(TextView(ctx).apply {
                     text = ctx.getString(R.string.shared_folder_empty)
                     textSize = 13f
-                    setTextColor(Desk.DIM)
-                    background = Desk.cardBg(ctx, Desk.R_SECTION)
-                    setPadding(Desk.dp(ctx, 14f), Desk.dp(ctx, 14f), Desk.dp(ctx, 14f), Desk.dp(ctx, 14f))
+                    setTextColor(SuiteTheme.DIM)
+                    background = SuiteTheme.cardBg(ctx, SuiteTheme.R_SECTION)
+                    setPadding(SuiteTheme.dp(ctx, 14f), SuiteTheme.dp(ctx, 14f), SuiteTheme.dp(ctx, 14f), SuiteTheme.dp(ctx, 14f))
                 })
                 return
             }
             val card = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                background = Desk.cardBg(ctx, Desk.R_SECTION)
+                background = SuiteTheme.cardBg(ctx, SuiteTheme.R_SECTION)
             }
             entries.forEachIndexed { idx, entry ->
                 val row = LinearLayout(ctx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(Desk.dp(ctx, 12f), Desk.dp(ctx, 10f), Desk.dp(ctx, 12f), Desk.dp(ctx, 10f))
+                    setPadding(SuiteTheme.dp(ctx, 12f), SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 12f), SuiteTheme.dp(ctx, 10f))
                 }
                 val info = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
                 info.addView(TextView(ctx).apply {
                     text = entry.name
                     textSize = 14f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Desk.TEXT)
+                    setTextColor(SuiteTheme.TEXT)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.MIDDLE
                 })
                 info.addView(TextView(ctx).apply {
                     text = if (entry.isDir) ctx.getString(R.string.shared_folder_dir) else SharedFolder.formatSize(entry.size)
                     textSize = 12f
-                    setTextColor(Desk.DIM)
+                    setTextColor(SuiteTheme.DIM)
                 })
-                row.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+                row.addView(info, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = SuiteTheme.dp(ctx, 8f) })
 
                 if (!entry.isDir) {
                     row.addView(TextView(ctx).apply {
                         text = ctx.getString(R.string.shared_save)
                         textSize = 12f
                         typeface = Typeface.DEFAULT_BOLD
-                        setTextColor(Desk.ACCENT_LIGHT)
-                        background = Desk.roundedRipple(ctx, Desk.R_SMALL, Desk.RAISED)
-                        setPadding(Desk.dp(ctx, 10f), Desk.dp(ctx, 6f), Desk.dp(ctx, 10f), Desk.dp(ctx, 6f))
+                        setTextColor(SuiteTheme.ACCENT_LIGHT)
+                        background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_SMALL, SuiteTheme.RAISED)
+                        setPadding(SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 6f), SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 6f))
                         setOnClickListener { onExport(entry.file) }
-                    }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = Desk.dp(ctx, 6f) })
+                    }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = SuiteTheme.dp(ctx, 6f) })
                 }
                 row.addView(TextView(ctx).apply {
                     text = ctx.getString(R.string.shared_delete)
                     textSize = 12f
                     typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Desk.BAD)
-                    background = Desk.roundedRipple(ctx, Desk.R_SMALL, Desk.BAD_BG)
-                    setPadding(Desk.dp(ctx, 10f), Desk.dp(ctx, 6f), Desk.dp(ctx, 10f), Desk.dp(ctx, 6f))
+                    setTextColor(SuiteTheme.BAD)
+                    background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_SMALL, SuiteTheme.BAD_BG)
+                    setPadding(SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 6f), SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 6f))
                     setOnClickListener {
                         if (SharedFolder.deleteEntry(sharedRoot, entry.file)) {
                             rebuildList()
@@ -517,7 +519,7 @@ object SessionOverlay {
                 })
                 card.addView(row)
                 if (idx < entries.lastIndex) {
-                    card.addView(View(ctx).apply { setBackgroundColor(Desk.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
+                    card.addView(View(ctx).apply { setBackgroundColor(SuiteTheme.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
                 }
             }
             listContainer.addView(card)
@@ -529,33 +531,33 @@ object SessionOverlay {
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Desk.ON_ACCENT)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
-            setPadding(Desk.dp(ctx, 12f), Desk.dp(ctx, 10f), Desk.dp(ctx, 12f), Desk.dp(ctx, 10f))
+            setTextColor(SuiteTheme.ON_ACCENT)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.ACCENT)
+            setPadding(SuiteTheme.dp(ctx, 12f), SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 12f), SuiteTheme.dp(ctx, 10f))
             setOnClickListener { onImport() }
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = SuiteTheme.dp(ctx, 8f) })
         btnRow.addView(TextView(ctx).apply {
             text = ctx.getString(R.string.shared_refresh)
             textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Desk.TEXT)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
-            setPadding(Desk.dp(ctx, 14f), Desk.dp(ctx, 10f), Desk.dp(ctx, 14f), Desk.dp(ctx, 10f))
+            setTextColor(SuiteTheme.TEXT)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED, SuiteTheme.HAIRLINE)
+            setPadding(SuiteTheme.dp(ctx, 14f), SuiteTheme.dp(ctx, 10f), SuiteTheme.dp(ctx, 14f), SuiteTheme.dp(ctx, 10f))
             setOnClickListener {
                 rebuildList()
                 onChanged()
             }
         })
         root.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = Desk.dp(ctx, 12f)
-            bottomMargin = Desk.dp(ctx, 12f)
+            topMargin = SuiteTheme.dp(ctx, 12f)
+            bottomMargin = SuiteTheme.dp(ctx, 12f)
         })
         rebuildList()
         root.addView(listContainer)
 
         val scroll = ScrollView(ctx).apply {
-            setBackgroundColor(Desk.PAGE)
+            setBackgroundColor(SuiteTheme.PAGE)
             addView(root)
         }
         val dialog = AlertDialog.Builder(ctx)
@@ -564,7 +566,7 @@ object SessionOverlay {
             .create()
         onBindRefresh { rebuildList() }
         dialog.setOnDismissListener { onBindRefresh(null) }
-        dialog.window?.setBackgroundDrawable(Desk.cardBg(ctx, Desk.R_CARD, Desk.PAGE, Desk.HAIRLINE))
+        dialog.window?.setBackgroundDrawable(SuiteTheme.cardBg(ctx, SuiteTheme.R_CARD, SuiteTheme.PAGE, SuiteTheme.HAIRLINE))
         dialog.show()
     }
 
@@ -575,22 +577,22 @@ object SessionOverlay {
     ) {
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
-            setPadding(Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 16f))
+            background = SuiteTheme.cardBg(ctx, SuiteTheme.R_CARD, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
+            setPadding(SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 16f))
         }
         card.addView(TextView(ctx).apply {
             text = "Shut down Mac?"
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
+            setTextColor(SuiteTheme.TEXT)
         })
         card.addView(TextView(ctx).apply {
             text = "Save an instant-resume snapshot to keep open apps, or shut down at once."
             textSize = 14f
-            setTextColor(Desk.DIM)
+            setTextColor(SuiteTheme.DIM)
         }, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = Desk.dp(ctx, 8f)
-            bottomMargin = Desk.dp(ctx, 18f)
+            topMargin = SuiteTheme.dp(ctx, 8f)
+            bottomMargin = SuiteTheme.dp(ctx, 18f)
         })
         lateinit var dialog: AlertDialog
         if (onSuspend != null) {
@@ -599,13 +601,13 @@ object SessionOverlay {
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(Desk.ON_ACCENT)
-                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
+                setTextColor(SuiteTheme.ON_ACCENT)
+                background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.ACCENT)
                 setOnClickListener {
                     dialog.dismiss()
                     onSuspend()
                 }
-            }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 44f)).apply { bottomMargin = Desk.dp(ctx, 8f) })
+            }, LinearLayout.LayoutParams(-1, SuiteTheme.dp(ctx, 44f)).apply { bottomMargin = SuiteTheme.dp(ctx, 8f) })
         }
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(TextView(ctx).apply {
@@ -613,22 +615,22 @@ object SessionOverlay {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Desk.TEXT)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
+            setTextColor(SuiteTheme.TEXT)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED, SuiteTheme.HAIRLINE)
             setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+        }, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 44f), 1f).apply { marginEnd = SuiteTheme.dp(ctx, 8f) })
         row.addView(TextView(ctx).apply {
             text = "Shut Down"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.BAD)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.BAD)
             setOnClickListener {
                 dialog.dismiss()
                 onConfirm()
             }
-        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f))
+        }, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 44f), 1f))
         card.addView(row)
         dialog = AlertDialog.Builder(ctx).setView(card).create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
@@ -638,22 +640,22 @@ object SessionOverlay {
     fun showDiscardSnapshotConfirm(ctx: Context, onDiscard: () -> Unit) {
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
-            setPadding(Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 16f))
+            background = SuiteTheme.cardBg(ctx, SuiteTheme.R_CARD, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
+            setPadding(SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 16f))
         }
         card.addView(TextView(ctx).apply {
             text = ctx.getString(R.string.snapshot_discard_title)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Desk.TEXT)
+            setTextColor(SuiteTheme.TEXT)
         })
         card.addView(TextView(ctx).apply {
             text = ctx.getString(R.string.snapshot_discard_body)
             textSize = 14f
-            setTextColor(Desk.DIM)
+            setTextColor(SuiteTheme.DIM)
         }, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = Desk.dp(ctx, 8f)
-            bottomMargin = Desk.dp(ctx, 18f)
+            topMargin = SuiteTheme.dp(ctx, 8f)
+            bottomMargin = SuiteTheme.dp(ctx, 18f)
         })
         lateinit var dialog: AlertDialog
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
@@ -662,22 +664,22 @@ object SessionOverlay {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Desk.TEXT)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
+            setTextColor(SuiteTheme.TEXT)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED, SuiteTheme.HAIRLINE)
             setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+        }, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 44f), 1f).apply { marginEnd = SuiteTheme.dp(ctx, 8f) })
         row.addView(TextView(ctx).apply {
             text = ctx.getString(R.string.snapshot_discard_action)
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.BAD)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.BAD)
             setOnClickListener {
                 dialog.dismiss()
                 onDiscard()
             }
-        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f))
+        }, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 44f), 1f))
         card.addView(row)
         dialog = AlertDialog.Builder(ctx).setView(card).create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
@@ -693,22 +695,22 @@ object SessionOverlay {
         val isCritical = assessment.severity == MacConfig.RamSeverity.CRITICAL
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = Desk.cardBg(ctx, Desk.R_SECTION, Desk.CARD, Desk.HAIRLINE)
-            setPadding(Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 20f), Desk.dp(ctx, 16f))
+            background = SuiteTheme.cardBg(ctx, SuiteTheme.R_CARD, SuiteTheme.CARD, SuiteTheme.HAIRLINE)
+            setPadding(SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 20f), SuiteTheme.dp(ctx, 16f))
         }
         card.addView(TextView(ctx).apply {
             text = if (isCritical) "Low device memory" else "Tight device memory"
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(if (isCritical) Desk.BAD else Desk.WARN)
+            setTextColor(if (isCritical) SuiteTheme.BAD else SuiteTheme.WARN)
         })
         card.addView(TextView(ctx).apply {
             text = "${assessment.summary}.\n\n${assessment.detail}"
             textSize = 14f
-            setTextColor(Desk.DIM)
+            setTextColor(SuiteTheme.DIM)
         }, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = Desk.dp(ctx, 8f)
-            bottomMargin = Desk.dp(ctx, 18f)
+            topMargin = SuiteTheme.dp(ctx, 8f)
+            bottomMargin = SuiteTheme.dp(ctx, 18f)
         })
         lateinit var dialog: AlertDialog
         val canLower = assessment.recommendedMb < assessment.guestMb
@@ -718,13 +720,13 @@ object SessionOverlay {
                 textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                setTextColor(Desk.ON_ACCENT)
-                background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.ACCENT)
+                setTextColor(SuiteTheme.ON_ACCENT)
+                background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.ACCENT)
                 setOnClickListener {
                     dialog.dismiss()
                     onUseRecommended()
                 }
-            }, LinearLayout.LayoutParams(-1, Desk.dp(ctx, 44f)).apply { bottomMargin = Desk.dp(ctx, 8f) })
+            }, LinearLayout.LayoutParams(-1, SuiteTheme.dp(ctx, 44f)).apply { bottomMargin = SuiteTheme.dp(ctx, 8f) })
         }
         val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(TextView(ctx).apply {
@@ -732,27 +734,27 @@ object SessionOverlay {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(Desk.DIM)
-            background = Desk.roundedRipple(ctx, Desk.R_CONTROL, Desk.RAISED, Desk.HAIRLINE)
+            setTextColor(SuiteTheme.DIM)
+            background = SuiteTheme.roundedRipple(ctx, SuiteTheme.R_CONTROL, SuiteTheme.RAISED, SuiteTheme.HAIRLINE)
             setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f).apply { marginEnd = Desk.dp(ctx, 8f) })
+        }, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 44f), 1f).apply { marginEnd = SuiteTheme.dp(ctx, 8f) })
         row.addView(TextView(ctx).apply {
             text = "Launch anyway"
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setTextColor(if (canLower) Desk.TEXT else Desk.ON_ACCENT)
-            background = Desk.roundedRipple(
+            setTextColor(if (canLower) SuiteTheme.TEXT else SuiteTheme.ON_ACCENT)
+            background = SuiteTheme.roundedRipple(
                 ctx,
-                Desk.R_CONTROL,
-                if (canLower) Desk.RAISED else Desk.ACCENT,
-                if (canLower) Desk.HAIRLINE else 0
+                SuiteTheme.R_CONTROL,
+                if (canLower) SuiteTheme.RAISED else SuiteTheme.ACCENT,
+                if (canLower) SuiteTheme.HAIRLINE else 0
             )
             setOnClickListener {
                 dialog.dismiss()
                 onLaunchAnyway()
             }
-        }, LinearLayout.LayoutParams(0, Desk.dp(ctx, 44f), 1f))
+        }, LinearLayout.LayoutParams(0, SuiteTheme.dp(ctx, 44f), 1f))
         card.addView(row)
         dialog = AlertDialog.Builder(ctx).setView(card).create()
         dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
