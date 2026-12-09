@@ -12,7 +12,6 @@ import android.net.Uri
 import android.widget.Toast
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Outline
 import android.graphics.Typeface
 import android.hardware.display.DisplayManager
 import android.os.BatteryManager
@@ -52,7 +51,7 @@ import kotlin.concurrent.thread
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** Trilith Monolith UI: Machines + Get OS + Config hub and adaptive Session workspace. */
+/** Trilith Suite UI: Machines + Get OS + Config hub and adaptive Session workspace. */
 class MainActivity : Activity() {
     private enum class Screen { HUB, SESSION }
     private enum class HubTab { MACHINES, GET_OS, CONFIG }

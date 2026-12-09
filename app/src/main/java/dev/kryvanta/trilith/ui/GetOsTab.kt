@@ -1,7 +1,10 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
 package dev.kryvanta.trilith.ui
 
-import dev.kryvanta.trilith.*
+import dev.kryvanta.trilith.MacConfig
+import dev.kryvanta.trilith.MacInstaller
+import dev.kryvanta.trilith.R
+import dev.kryvanta.trilith.TrilithCore
 
 import android.app.Activity
 import android.graphics.Typeface
@@ -108,19 +111,7 @@ class GetOsTab(
             return
         }
 
-        fun addHeading(label: String) {
-            installContainer.addView(TextView(activity).apply {
-                text = label.uppercase(java.util.Locale.getDefault())
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                letterSpacing = 0.08f
-                setTextColor(SuiteTheme.FAINT)
-            }, LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(8f)
-                bottomMargin = dp(6f)
-                leftMargin = dp(4f)
-            })
-        }
+        fun addHeading(label: String) = SuiteTheme.addSectionHeading(activity, installContainer, label)
 
         addHeading("macOS Releases")
         val verCard = LinearLayout(activity).apply {
@@ -188,7 +179,7 @@ class GetOsTab(
             }
             if (selected) {
                 row.addView(TextView(activity).apply {
-                    text = "✓"
+                    text = "OK"
                     textSize = 16f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(SuiteTheme.ACCENT_LIGHT)

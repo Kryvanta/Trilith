@@ -1,7 +1,11 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
 package dev.kryvanta.trilith.ui
 
-import dev.kryvanta.trilith.*
+import dev.kryvanta.trilith.Keys
+import dev.kryvanta.trilith.MacConfig
+import dev.kryvanta.trilith.R
+import dev.kryvanta.trilith.SharedFolder
+import dev.kryvanta.trilith.TrilithCore
 
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -199,7 +203,7 @@ object SessionOverlay {
         val hz = config.refreshHz()
         val phase = when (state) {
             1 -> if (stats.size > 2 && stats[2] != 0L) "macOS is running" else "Booting"
-            3 -> "Starting or stopping…"
+            3 -> "Starting or stopping..."
             4 -> "Paused"
             else -> "Stopped"
         }

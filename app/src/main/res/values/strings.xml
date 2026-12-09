@@ -58,7 +58,6 @@
     <string name="action_install_macos">Install macOS</string>
     <string name="title_installing">Installing</string>
     <string name="status_no_installer">NOT INSTALLED</string>
-    <string name="notice_no_installer">No macOS installer yet. Tap to open the macOS tab to download and install.</string>
     <string name="install_delete_after">Delete download after install</string>
     <string name="session_booting">Starting macOS - %1$s</string>
     <string name="session_telemetry">%1$s free - %2$d C</string>

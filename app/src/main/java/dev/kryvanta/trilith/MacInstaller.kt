@@ -500,7 +500,7 @@ private fun downloadIpswWithResume(
                             onSpeed(((have - lastTickBytes) * 1000L) / dt)
                             lastTickMs = now
                             lastTickBytes = have
-                            onStatus("Downloading $releaseName…")
+                            onStatus("Downloading $releaseName...")
                         }
                     }
                 }
@@ -513,7 +513,7 @@ private fun downloadIpswWithResume(
             }
         } catch (e: java.io.IOException) {
             if (attempt >= maxAttempts) throw e
-            onStatus("Connection interrupted, resuming (attempt $attempt)…")
+            onStatus("Connection interrupted, resuming (attempt $attempt)...")
             if (retryDelayMs > 0L) Thread.sleep(retryDelayMs)
         } finally {
             conn.disconnect()

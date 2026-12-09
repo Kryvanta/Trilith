@@ -1,7 +1,10 @@
 // Trilith. SPDX-License-Identifier: AGPL-3.0-or-later
 package dev.kryvanta.trilith.ui
 
-import dev.kryvanta.trilith.*
+import dev.kryvanta.trilith.AppUpdates
+import dev.kryvanta.trilith.MacConfig
+import dev.kryvanta.trilith.R
+import dev.kryvanta.trilith.SharedFolder
 
 import android.app.Activity
 import android.content.ClipData
@@ -88,19 +91,7 @@ class ConfigTab(
         }
         settingsContainer.addView(segRow, LinearLayout.LayoutParams(-1, dp(40f)).apply { bottomMargin = dp(12f) })
 
-        fun addHeading(label: String) {
-            settingsContainer.addView(TextView(activity).apply {
-                text = label.uppercase(java.util.Locale.getDefault())
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                letterSpacing = 0.08f
-                setTextColor(SuiteTheme.FAINT)
-            }, LinearLayout.LayoutParams(-1, -2).apply {
-                topMargin = dp(8f)
-                bottomMargin = dp(6f)
-                leftMargin = dp(4f)
-            })
-        }
+        fun addHeading(label: String) = SuiteTheme.addSectionHeading(activity, settingsContainer, label)
 
         fun <T> addSegmentedCard(
             title: String,

@@ -58,7 +58,6 @@
     <string name="action_install_macos">Cài đặt macOS</string>
     <string name="title_installing">Đang cài đặt</string>
     <string name="status_no_installer">CHƯA CÀI ĐẶT</string>
-    <string name="notice_no_installer">Chưa có bộ cài macOS. Chạm để mở tab macOS tải và cài đặt.</string>
     <string name="install_delete_after">Xóa bộ cài sau khi cài xong</string>
     <string name="session_booting">Đang khởi động macOS - %1$s</string>
     <string name="session_telemetry">Trống %1$s - %2$d C</string>

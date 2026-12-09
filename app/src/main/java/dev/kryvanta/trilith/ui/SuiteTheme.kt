@@ -6,9 +6,13 @@ import android.content.res.ColorStateList
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Outline
+import android.graphics.Typeface
 import android.graphics.drawable.RippleDrawable
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /** Kryvanta VM Suite solid matte palette (Kryvanta Blue accent). */
@@ -46,7 +50,7 @@ object SuiteTheme {
     fun dp(ctx: Context, value: Float): Int =
         (value * ctx.resources.displayMetrics.density + 0.5f).roundToInt()
 
-    fun dpf(ctx: Context, value: Float): Float =
+    private fun dpf(ctx: Context, value: Float): Float =
         value * ctx.resources.displayMetrics.density
 
     fun cardBg(
@@ -94,5 +98,19 @@ object SuiteTheme {
         override fun getOutline(view: View, outline: Outline) {
             outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
         }
+    }
+
+    fun addSectionHeading(ctx: Context, parent: LinearLayout, label: String) {
+        parent.addView(TextView(ctx).apply {
+            text = label.uppercase(Locale.getDefault())
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            letterSpacing = 0.08f
+            setTextColor(FAINT)
+        }, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(ctx, 8f)
+            bottomMargin = dp(ctx, 6f)
+            leftMargin = dp(ctx, 4f)
+        })
     }
 }
