@@ -28,7 +28,7 @@ body:
     attributes:
       label: Where it happened
       options:
-        - Download / Install (macOS tab)
+        - Download / Install (Get OS tab)
         - Booting macOS
         - Desktop / Graphics
         - External display

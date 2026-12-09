@@ -12,6 +12,12 @@ scratch/
 # Local IDE state, builds and guest artifacts
 .kotlin/
 .DS_Store
+Thumbs.db
+*.log
+*.bak
+*.old
+*.tmp
+*~
 __pycache__/
 *.dSYM/
 *.apk

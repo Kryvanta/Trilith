@@ -111,14 +111,14 @@ jobs:
           ## Install
 
           1. Download **Trilith-$VERSION.apk** below and install it on a 64-bit ARM phone running Android 10+.
-          2. Open the **macOS** tab to download and install macOS (40+ GB free storage recommended).
+          2. Open the **Get OS** tab to download and install macOS (40+ GB free storage recommended).
 
           macOS, Apple's boot ROM, and Apple's shaders are not bundled with Trilith.
 
           ## Cài đặt
 
           1. Tải **Trilith-$VERSION.apk** bên dưới và cài lên điện thoại ARM 64-bit chạy Android 10+.
-          2. Mở tab **macOS** để tải và cài đặt macOS (khuyến nghị trống từ 40 GB trở lên).
+          2. Mở tab **Get OS** để tải và cài đặt macOS (khuyến nghị trống từ 40 GB trở lên).
 
           macOS, boot ROM và shader của Apple không đi kèm Trilith.
 
