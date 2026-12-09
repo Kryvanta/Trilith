@@ -19,6 +19,9 @@ object TrilithCore {
     /** True when the built-in on-device Metal AIR -> Vulkan SPIR-V compiler (libair2spv.so) is present. */
     @JvmStatic external fun hasShaderCompiler(): Boolean
 
+    /** Sets the async-signal-safe native crash log file path for SIGILL/SIGBUS/SIGSEGV. */
+    @JvmStatic external fun setCrashLogPath(path: String)
+
     /** Boots the Mac kept in [dir] (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid). Null when it runs. */
     @JvmStatic external fun boot(dir: String, ramMB: Int, cpus: Int, displayWidth: Int, displayHeight: Int): String?
 

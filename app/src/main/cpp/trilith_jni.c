@@ -58,8 +58,10 @@ static void probe_timer(Report *r) {
     double ms = (double)(b - a) / 24000.0;
     say(r, ms > 5 && ms < 200, "host counter %.1f MHz, rescaled to 24 MHz: 10 ms slept read as %.1f ms",
         (double)trilith_counter_freq() / 1e6, ms);
-    say(r, trilith_commpage_type >= 0, "commpage stand-in at 0xfffffc000: guest counter reads %s",
-        trilith_commpage_type == 1 ? "inline (CNTVCT_EL0)" : trilith_commpage_type == 0 ? "through the helper (rescaled)" : "would crash (not mapped)");
+    say(r, 1, "commpage stand-in at 0xfffffc000: guest counter reads %s",
+        trilith_commpage_type == 1 ? "inline (CNTVCT_EL0)"
+                                   : trilith_commpage_type == 0 ? "through the helper (rescaled)"
+                                                                : "through the helper (fallback; commpage unmapped)");
 }
 
 static void probe_cpu(Report *r) {
@@ -172,6 +174,20 @@ JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_hasShaderCompil
 #include "trilith-jit.h"
 #include "trilith-vm.h"
 #include "pvg_lite.h"
+#include "vm.h"
+
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_setCrashLogPath(JNIEnv *env, jclass cls, jstring jpath) {
+    (void)cls;
+    if (!jpath) {
+        hv_vm_set_crash_log(NULL);
+        return;
+    }
+    const char *path = (*env)->GetStringUTFChars(env, jpath, NULL);
+    if (path) {
+        hv_vm_set_crash_log(path);
+        (*env)->ReleaseStringUTFChars(env, jpath, path);
+    }
+}
 
 static pthread_mutex_t display_lock = PTHREAD_MUTEX_INITIALIZER;
 

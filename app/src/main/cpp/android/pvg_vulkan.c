@@ -57,6 +57,7 @@ typedef struct Surf {
     VkBuffer staging;
     VkDeviceMemory staging_memory;
     void *staging_map;
+    VkDeviceSize staging_alloc_size;
     uint64_t staging_upload_seq;
     int uploaded;
     uint64_t hash;        /* of the guest's bytes when last copied either way */
@@ -84,6 +85,7 @@ typedef struct Obj {
     VkBuffer buffer;
     VkDeviceMemory memory;
     void *map;
+    VkDeviceSize buf_alloc_size;
     uint64_t length;
     uint32_t vpage, uploaded;
     /* image */
@@ -108,6 +110,7 @@ typedef struct Obj {
     VkBuffer guest_buf;
     VkDeviceMemory guest_mem;
     void *guest_map;
+    VkDeviceSize guest_alloc_size;
     int gpu_wrote, host_valid;
     uint64_t copied_exec;  /* a buffer: the exec its bytes were last brought from guest memory in */
     MtldDepthStencil *ds;  /* a depth/stencil state (kind 8) */
@@ -198,6 +201,29 @@ struct Pipe {
 
 enum { EXEC_SLOTS = 6 };
 
+enum { G_IMAGE, G_VIEW, G_BUFFER, G_MEMORY, G_SAMPLER, G_PIPE, G_POOL_BUF };
+
+enum { BUF_POOL_BUCKETS = 12, BUF_POOL_PER_BUCKET = 8 };
+#define BUF_POOL_MIN_SHIFT 14 /* 16 KiB */
+#define BUF_POOL_MAX_BYTES (48ull << 20)
+
+typedef struct {
+    int type;
+    uint64_t h;
+    VkDeviceMemory mem;
+    void *map;
+    VkDeviceSize alloc_size;
+    VkBufferUsageFlags usage;
+} GraveEntry;
+
+typedef struct {
+    VkBuffer buf;
+    VkDeviceMemory mem;
+    void *map;
+    VkDeviceSize size;
+    VkBufferUsageFlags usage;
+} PoolBuf;
+
 typedef struct {
     VkCommandBuffer cb;
     VkFence fence;
@@ -205,8 +231,8 @@ typedef struct {
     VkBuffer arena;
     VkDeviceMemory arena_memory;
     uint8_t *arena_map;
-    struct { int type; uint64_t h; } grave[2048];
-    uint32_t ngrave;
+    GraveEntry *grave;
+    uint32_t ngrave, grave_cap;
     int in_flight;
     uint32_t channel, completion_stamp;
     uint64_t sequence;
@@ -274,6 +300,7 @@ typedef struct HvVulkan {
     /* the render pass instance being recorded, to pause it for work Vulkan forbids inside one (barriers,
        clears, copies: a texture made or uploaded mid-pass) and resume it with LOAD */
     int rendering, paused, nest;
+    uint64_t pass_resumes;
     VkRenderingInfo resume;
     VkRenderingAttachmentInfo resume_ca[MTLD_MAX_ATTACHMENTS], resume_da, resume_sa;
     /* copies of render targets for shaders that read the pixel they draw over (Metal's programmable
@@ -325,6 +352,10 @@ typedef struct HvVulkan {
     int forcing_scanout;
     uint64_t exec_summaries, written_back;
     pthread_mutex_t gpu_lock;  /* the GPU side's work (submits) against the frame poll */
+    pthread_mutex_t buf_pool_lock;
+    PoolBuf buf_pool[BUF_POOL_BUCKETS][BUF_POOL_PER_BUCKET];
+    uint32_t buf_pool_count[BUF_POOL_BUCKETS];
+    VkDeviceSize buf_pool_bytes;
     uint64_t task_execs[16];
     uint32_t task_channel[16];
     char sum_ring[24][300];
@@ -375,19 +406,114 @@ static uint32_t memtype(HvVulkan *v, uint32_t bits, VkMemoryPropertyFlags want) 
     return UINT32_MAX;
 }
 
-static int make_buffer(HvVulkan *v, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *b, VkDeviceMemory *m, void **map) {
-    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size ? size : 16, .usage = usage};
-    if (vkCreateBuffer(v->dev, &bi, NULL, b) != VK_SUCCESS) return -1;
+static void buf_pool_destroy_entry(HvVulkan *v, const PoolBuf *e) {
+    if (!e->buf) return;
+    if (e->map && e->mem) vkUnmapMemory(v->dev, e->mem);
+    vkDestroyBuffer(v->dev, e->buf, NULL);
+    if (e->mem) vkFreeMemory(v->dev, e->mem, NULL);
+}
+
+static void buf_pool_purge(HvVulkan *v) {
+    pthread_mutex_lock(&v->buf_pool_lock);
+    for (uint32_t b = 0; b < BUF_POOL_BUCKETS; b++) {
+        for (uint32_t i = 0; i < v->buf_pool_count[b]; i++) {
+            buf_pool_destroy_entry(v, &v->buf_pool[b][i]);
+        }
+        v->buf_pool_count[b] = 0;
+    }
+    v->buf_pool_bytes = 0;
+    pthread_mutex_unlock(&v->buf_pool_lock);
+}
+
+static int buf_pool_bucket_for(VkDeviceSize size, VkDeviceSize *bucket_size) {
+    VkDeviceSize min_sz = (VkDeviceSize)1 << BUF_POOL_MIN_SHIFT;
+    if (size < min_sz) size = min_sz;
+    for (int b = 0; b < BUF_POOL_BUCKETS; b++) {
+        VkDeviceSize bsz = (VkDeviceSize)1 << (BUF_POOL_MIN_SHIFT + b);
+        if (size <= bsz) {
+            if (bucket_size) *bucket_size = bsz;
+            return b;
+        }
+    }
+    return -1;
+}
+
+static int buf_pool_take(HvVulkan *v, int bucket, VkBufferUsageFlags usage, VkBuffer *b, VkDeviceMemory *m, void **map) {
+    int found = 0;
+    pthread_mutex_lock(&v->buf_pool_lock);
+    uint32_t count = v->buf_pool_count[bucket];
+    for (uint32_t i = count; i > 0; i--) {
+        uint32_t idx = i - 1;
+        PoolBuf e = v->buf_pool[bucket][idx];
+        if ((e.usage & usage) == usage && e.buf && e.mem && e.map) {
+            v->buf_pool[bucket][idx] = v->buf_pool[bucket][count - 1];
+            v->buf_pool_count[bucket] = count - 1;
+            if (v->buf_pool_bytes >= e.size) v->buf_pool_bytes -= e.size;
+            else v->buf_pool_bytes = 0;
+            *b = e.buf;
+            *m = e.mem;
+            *map = e.map;
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&v->buf_pool_lock);
+    return found;
+}
+
+static void buf_pool_put(HvVulkan *v, VkBuffer buf, VkDeviceMemory mem, void *map, VkDeviceSize size, VkBufferUsageFlags usage) {
+    PoolBuf e = {.buf = buf, .mem = mem, .map = map, .size = size, .usage = usage};
+    VkDeviceSize expected = 0;
+    int bucket = map ? buf_pool_bucket_for(size, &expected) : -1;
+    if (bucket < 0 || expected != size) {
+        buf_pool_destroy_entry(v, &e);
+        return;
+    }
+    int pooled = 0;
+    pthread_mutex_lock(&v->buf_pool_lock);
+    if (v->buf_pool_count[bucket] < BUF_POOL_PER_BUCKET && v->buf_pool_bytes + size <= BUF_POOL_MAX_BYTES) {
+        v->buf_pool[bucket][v->buf_pool_count[bucket]++] = e;
+        v->buf_pool_bytes += size;
+        pooled = 1;
+    }
+    pthread_mutex_unlock(&v->buf_pool_lock);
+    if (!pooled) buf_pool_destroy_entry(v, &e);
+}
+
+static int make_buffer_pooled(HvVulkan *v, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *b, VkDeviceMemory *m, void **map,
+                              VkDeviceSize *out_alloc_size) {
+    if (out_alloc_size) *out_alloc_size = 0;
+    VkDeviceSize pool_sz = 0;
+    int bucket = (map && size > 0) ? buf_pool_bucket_for(size, &pool_sz) : -1;
+    if (bucket >= 0 && buf_pool_take(v, bucket, usage, b, m, map)) {
+        if (out_alloc_size) *out_alloc_size = pool_sz;
+        return 0;
+    }
+    VkDeviceSize create_sz = bucket >= 0 ? pool_sz : (size ? size : 16);
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = create_sz, .usage = usage};
+    if (vkCreateBuffer(v->dev, &bi, NULL, b) != VK_SUCCESS) {
+        *b = VK_NULL_HANDLE;
+        return -1;
+    }
     VkMemoryRequirements r;
     vkGetBufferMemoryRequirements(v->dev, *b, &r);
     uint32_t t = memtype(v, r.memoryTypeBits,
                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     if (t == UINT32_MAX) t = memtype(v, r.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = r.size, .memoryTypeIndex = t};
-    if (t == UINT32_MAX || vkAllocateMemory(v->dev, &ai, NULL, m) != VK_SUCCESS) {
+    if (t == UINT32_MAX) {
         vkDestroyBuffer(v->dev, *b, NULL);
         *b = VK_NULL_HANDLE;
         return -1;
+    }
+    if (vkAllocateMemory(v->dev, &ai, NULL, m) != VK_SUCCESS) {
+        buf_pool_purge(v);
+        if (vkAllocateMemory(v->dev, &ai, NULL, m) != VK_SUCCESS) {
+            vkDestroyBuffer(v->dev, *b, NULL);
+            *b = VK_NULL_HANDLE;
+            *m = VK_NULL_HANDLE;
+            return -1;
+        }
     }
     if (vkBindBufferMemory(v->dev, *b, *m, 0) != VK_SUCCESS ||
         (map && vkMapMemory(v->dev, *m, 0, VK_WHOLE_SIZE, 0, map) != VK_SUCCESS)) {
@@ -395,9 +521,15 @@ static int make_buffer(HvVulkan *v, VkDeviceSize size, VkBufferUsageFlags usage,
         vkFreeMemory(v->dev, *m, NULL);
         *b = VK_NULL_HANDLE;
         *m = VK_NULL_HANDLE;
+        if (map) *map = NULL;
         return -1;
     }
+    if (out_alloc_size && bucket >= 0) *out_alloc_size = pool_sz;
     return 0;
+}
+
+static int make_buffer(HvVulkan *v, VkDeviceSize size, VkBufferUsageFlags usage, VkBuffer *b, VkDeviceMemory *m, void **map) {
+    return make_buffer_pooled(v, size, usage, b, m, map, NULL);
 }
 
 static VkFormat vk_format(uint32_t mtl) {
@@ -484,16 +616,35 @@ static int make_image_samples(HvVulkan *v, VkFormat f, uint32_t w, uint32_t h, u
                                      (is_depth(f) ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) |
                                      (samples <= 1 && !is_depth(f) && storage_format(v, f) ? VK_IMAGE_USAGE_STORAGE_BIT : 0),
                             .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
-    if (vkCreateImage(v->dev, &ii, NULL, img) != VK_SUCCESS) return -1;
+    if (vkCreateImage(v->dev, &ii, NULL, img) != VK_SUCCESS) {
+        *img = VK_NULL_HANDLE;
+        return -1;
+    }
     VkMemoryRequirements r;
     vkGetImageMemoryRequirements(v->dev, *img, &r);
     uint32_t t = memtype(v, r.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = r.size, .memoryTypeIndex = t};
-    if (t == UINT32_MAX || vkAllocateMemory(v->dev, &ai, NULL, mem) != VK_SUCCESS) {
+    if (t == UINT32_MAX) {
         vkDestroyImage(v->dev, *img, NULL);
+        *img = VK_NULL_HANDLE;
         return -1;
     }
-    vkBindImageMemory(v->dev, *img, *mem, 0);
+    if (vkAllocateMemory(v->dev, &ai, NULL, mem) != VK_SUCCESS) {
+        buf_pool_purge(v);
+        if (vkAllocateMemory(v->dev, &ai, NULL, mem) != VK_SUCCESS) {
+            vkDestroyImage(v->dev, *img, NULL);
+            *img = VK_NULL_HANDLE;
+            *mem = VK_NULL_HANDLE;
+            return -1;
+        }
+    }
+    if (vkBindImageMemory(v->dev, *img, *mem, 0) != VK_SUCCESS) {
+        vkDestroyImage(v->dev, *img, NULL);
+        vkFreeMemory(v->dev, *mem, NULL);
+        *img = VK_NULL_HANDLE;
+        *mem = VK_NULL_HANDLE;
+        return -1;
+    }
     return 0;
 }
 
@@ -553,6 +704,7 @@ static void rendering_end(HvVulkan *v) {
 static void rendering_resume(HvVulkan *v) {
     cmd_begin_rendering(v->cb, &v->resume);
     v->rendering = 1;
+    v->pass_resumes++;
 }
 
 static void drain_in_flight(HvVulkan *v);
@@ -613,8 +765,6 @@ static void to_general(HvVulkan *v, VkImage img, VkFormat f) {
 }
 
 /* Freeing, once the GPU no longer uses them */
-enum { G_IMAGE, G_VIEW, G_BUFFER, G_MEMORY, G_SAMPLER, G_PIPE };
-
 static void destroy_pipe(HvVulkan *v, Pipe *p) {
     while (p->variants) {
         Variant *x = p->variants;
@@ -628,23 +778,40 @@ static void destroy_pipe(HvVulkan *v, Pipe *p) {
     if (p->vs) vkDestroyShaderModule(v->dev, p->vs, NULL);
     free(p);
 }
+static GraveEntry *alloc_grave(ExecSlot *slot) {
+    if (slot->ngrave == slot->grave_cap) {
+        uint32_t next_cap = slot->grave_cap ? slot->grave_cap * 2 : 256;
+        GraveEntry *next = realloc(slot->grave, next_cap * sizeof *next);
+        if (!next) return NULL;
+        slot->grave = next;
+        slot->grave_cap = next_cap;
+    }
+    return &slot->grave[slot->ngrave++];
+}
 static void bury(HvVulkan *v, int type, uint64_t h) {
     if (!h) return;
-    ExecSlot *slot = &v->slots[v->cur_slot];
-    if (slot->ngrave == sizeof slot->grave / sizeof slot->grave[0]) return; /* full: leaked rather than freed in use */
-    slot->grave[slot->ngrave].type = type, slot->grave[slot->ngrave].h = h;
-    slot->ngrave++;
+    GraveEntry *ge = alloc_grave(&v->slots[v->cur_slot]);
+    if (!ge) return;
+    *ge = (GraveEntry){.type = type, .h = h};
+}
+static void bury_pool_buf(HvVulkan *v, VkBuffer buf, VkDeviceMemory mem, void *map, VkDeviceSize alloc_size, VkBufferUsageFlags usage) {
+    if (!buf) return;
+    GraveEntry *ge = alloc_grave(&v->slots[v->cur_slot]);
+    if (!ge) return;
+    *ge = (GraveEntry){.type = G_POOL_BUF, .h = (uint64_t)buf, .mem = mem, .map = map, .alloc_size = alloc_size, .usage = usage};
 }
 static void dig_slot(HvVulkan *v, ExecSlot *slot) { /* after fence wait, or when slot is idle */
     for (uint32_t i = 0; i < slot->ngrave; i++) {
-        uint64_t h = slot->grave[i].h;
-        switch (slot->grave[i].type) {
+        GraveEntry *e = &slot->grave[i];
+        uint64_t h = e->h;
+        switch (e->type) {
         case G_IMAGE: vkDestroyImage(v->dev, (VkImage)h, NULL); break;
         case G_VIEW: vkDestroyImageView(v->dev, (VkImageView)h, NULL); break;
         case G_BUFFER: vkDestroyBuffer(v->dev, (VkBuffer)h, NULL); break;
         case G_MEMORY: vkFreeMemory(v->dev, (VkDeviceMemory)h, NULL); break;
         case G_SAMPLER: vkDestroySampler(v->dev, (VkSampler)h, NULL); break;
         case G_PIPE: destroy_pipe(v, (Pipe *)h); break;
+        case G_POOL_BUF: buf_pool_put(v, (VkBuffer)h, e->mem, e->map, e->alloc_size, e->usage); break;
         }
     }
     slot->ngrave = 0;
@@ -729,7 +896,14 @@ static void *comp_worker(void *opaque) {
 
 static void surf_free(HvVulkan *v, Surf *s) {
     bury(v, G_IMAGE, (uint64_t)s->image), bury(v, G_MEMORY, (uint64_t)s->memory);
-    bury(v, G_BUFFER, (uint64_t)s->staging), bury(v, G_MEMORY, (uint64_t)s->staging_memory);
+    if (s->staging) {
+        if (s->staging_alloc_size) {
+            bury_pool_buf(v, s->staging, s->staging_memory, s->staging_map, s->staging_alloc_size,
+                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        } else {
+            bury(v, G_BUFFER, (uint64_t)s->staging), bury(v, G_MEMORY, (uint64_t)s->staging_memory);
+        }
+    }
     free(s);
 }
 static void surf_release(HvVulkan *v, Surf *s) {
@@ -773,6 +947,7 @@ static int g_win_seen; /* debugging the stall: the window has been drawn */
 
 /* Guest memory */
 static void guest_buffer_copy(HvVulkan *v, uint32_t task, Obj *o, int to_guest) {
+    if (!o || !o->map) return;
     int changed = 0;
     int waited = 0;
     uint64_t wait_seq = o->gpu_use_seq > v->submit_seq ? v->submit_seq : o->gpu_use_seq;
@@ -1253,9 +1428,9 @@ static int surface_convert_ycbcr_codes(HvVulkan *v, Surf *s) {
 
 static int surface_staging(HvVulkan *v, Surf *s) {
     if (s->staging) return 1;
-    return make_buffer(v, (VkDeviceSize)s->w * s->h * s->bpp,
-                       VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                       &s->staging, &s->staging_memory, &s->staging_map) == 0;
+    return make_buffer_pooled(v, (VkDeviceSize)s->w * s->h * s->bpp,
+                              VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                              &s->staging, &s->staging_memory, &s->staging_map, &s->staging_alloc_size) == 0;
 }
 
 static int surface_upload(HvVulkan *v, Surf *s) {
@@ -1843,10 +2018,10 @@ static void make_object(HvVulkan *v, Obj *o, uint32_t task) {
         struct __attribute__((packed)) { uint64_t length; uint32_t vpage, flags; } h;
         if (hv_pvg_lite_task_read(v->lite, task, at, &h, sizeof h) || !h.length || h.length > (1ull << 30)) return;
         o->length = h.length, o->vpage = h.vpage;
-        if (make_buffer(v, (h.length + 0x3fff) & ~0x3fffull,
-                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
-                            VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                        &o->buffer, &o->memory, &o->map))
+        if (make_buffer_pooled(v, (h.length + 0x3fff) & ~0x3fffull,
+                               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                               &o->buffer, &o->memory, &o->map, &o->buf_alloc_size))
             return;
         o->kind = 1;
         v->buffer_bytes += (h.length + 0x3fff) & ~0x3fffull;
@@ -2090,8 +2265,23 @@ static void retire_object(HvVulkan *v, Obj **entry) {
     Obj *o = *entry;
     if (!o) return;
     *entry = NULL;
-    if (o->buffer) bury(v, G_BUFFER, (uint64_t)o->buffer), bury(v, G_MEMORY, (uint64_t)o->memory);
-    if (o->guest_buf) bury(v, G_BUFFER, (uint64_t)o->guest_buf), bury(v, G_MEMORY, (uint64_t)o->guest_mem);
+    if (o->buffer) {
+        if (o->buf_alloc_size) {
+            bury_pool_buf(v, o->buffer, o->memory, o->map, o->buf_alloc_size,
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                              VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        } else {
+            bury(v, G_BUFFER, (uint64_t)o->buffer), bury(v, G_MEMORY, (uint64_t)o->memory);
+        }
+    }
+    if (o->guest_buf) {
+        if (o->guest_alloc_size) {
+            bury_pool_buf(v, o->guest_buf, o->guest_mem, o->guest_map, o->guest_alloc_size,
+                          VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        } else {
+            bury(v, G_BUFFER, (uint64_t)o->guest_buf), bury(v, G_MEMORY, (uint64_t)o->guest_mem);
+        }
+    }
     if (o->sampler) bury(v, G_SAMPLER, (uint64_t)o->sampler);
     if (o->ds_view) bury(v, G_VIEW, (uint64_t)o->ds_view);
     if (o->pipe) bury(v, G_PIPE, (uint64_t)o->pipe), o->pipe = NULL;
@@ -2156,8 +2346,8 @@ static Obj *object(HvVulkan *v, uint32_t ref, uint32_t task) {
 static void texture_upload(HvVulkan *v, uint32_t task, Obj *o) {
     if (!o->tex_layout || !o->length || o->length > (1ull << 30) || is_depth(o->format)) return;
     if (!o->guest_buf) {
-        if (make_buffer(v, (o->length + 0x3fff) & ~0x3fffull, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                        &o->guest_buf, &o->guest_mem, &o->guest_map))
+        if (make_buffer_pooled(v, (o->length + 0x3fff) & ~0x3fffull, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                               &o->guest_buf, &o->guest_mem, &o->guest_map, &o->guest_alloc_size))
             return;
     }
     void *keep = o->map;
@@ -2289,6 +2479,15 @@ typedef struct {
     VkFormat depth_format, stencil_format;       /* the pass's depth and stencil attachments (UNDEFINED: none) */
     Obj *ds_obj;                                 /* the depth/stencil state set (104) */
     uint32_t stencil_ref[2];                     /* front, back (119) */
+    int drawn_state_valid;
+    uint64_t drawn_resume_gen;
+    VkPipeline bound_pl;
+    VkViewport bound_vp;
+    VkRect2D bound_sc;
+    VkPrimitiveTopology bound_topo;
+    VkCullModeFlags bound_cull;
+    VkFrontFace bound_front;
+    float bound_blend[4];
 } State;
 
 #define U32(o) (*(const uint32_t *)(p + (o)))
@@ -2473,6 +2672,7 @@ static void begin_pass(HvVulkan *v, State *s, const uint8_t *p, uint32_t size, u
     s->front = VK_FRONT_FACE_CLOCKWISE; /* Metal's default front-facing winding */
     memset(s->blend_color, 0, sizeof s->blend_color);
     s->pipe_obj = NULL;
+    s->drawn_state_valid = 0;
     v->passes++;
 }
 
@@ -2506,6 +2706,12 @@ static VkImageView dest_image(HvVulkan *v, uint32_t slot, VkFormat f, VkFormat v
     v->dest[free_slot].slot = slot, v->dest[free_slot].format = f, v->dest[free_slot].view_format = vf, v->dest[free_slot].w = w, v->dest[free_slot].h = h;
     to_general(v, v->dest[free_slot].image, f); /* out of UNDEFINED, or Adreno's compression metadata is garbage */
     v->dest[free_slot].view = make_view(v, v->dest[free_slot].image, vf, 0);
+    if (!v->dest[free_slot].view) {
+        vkDestroyImage(v->dev, v->dest[free_slot].image, NULL);
+        vkFreeMemory(v->dev, v->dest[free_slot].memory, NULL);
+        memset(&v->dest[free_slot], 0, sizeof v->dest[free_slot]);
+        return VK_NULL_HANDLE;
+    }
     *img = v->dest[free_slot].image;
     return v->dest[free_slot].view;
 }
@@ -2528,6 +2734,12 @@ static VkImageView zero_dest_image(HvVulkan *v, VkFormat f, VkFormat vf, uint32_
     v->zero_dest[free_slot].format = f, v->zero_dest[free_slot].view_format = vf, v->zero_dest[free_slot].w = w, v->zero_dest[free_slot].h = h;
     to_general(v, v->zero_dest[free_slot].image, f);
     v->zero_dest[free_slot].view = make_view(v, v->zero_dest[free_slot].image, vf, 0);
+    if (!v->zero_dest[free_slot].view) {
+        vkDestroyImage(v->dev, v->zero_dest[free_slot].image, NULL);
+        vkFreeMemory(v->dev, v->zero_dest[free_slot].memory, NULL);
+        memset(&v->zero_dest[free_slot], 0, sizeof v->zero_dest[free_slot]);
+        return VK_NULL_HANDLE;
+    }
     return v->zero_dest[free_slot].view;
 }
 
@@ -2944,18 +3156,43 @@ static void draw(HvVulkan *v, State *s, uint32_t task, uint32_t tag, const uint8
         }
     }
     vkUpdateDescriptorSets(v->dev, pp->nbindings, w, 0, NULL);
-    vkCmdBindPipeline(v->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl);
-    vkCmdBindDescriptorSets(v->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->layout, 0, 1, &set, 0, NULL);
     VkViewport vp = s->has_viewport ? s->viewport : (VkViewport){0, (float)s->height, (float)s->width, -(float)s->height, 0, 1};
     VkRect2D sc = s->has_scissor ? s->scissor : (VkRect2D){{0, 0}, {s->width, s->height}};
-    vkCmdSetViewport(v->cb, 0, 1, &vp);
-    vkCmdSetScissor(v->cb, 0, 1, &sc);
     static const VkPrimitiveTopology topo[] = {VK_PRIMITIVE_TOPOLOGY_POINT_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_LIST, VK_PRIMITIVE_TOPOLOGY_LINE_STRIP,
                                                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
-    cmd_set_topology(v->cb, topo[prim]);
-    cmd_set_cull(v->cb, s->cull);
-    cmd_set_front(v->cb, s->front);
-    vkCmdSetBlendConstants(v->cb, s->blend_color);
+    VkPrimitiveTopology t = topo[prim];
+    int sync = s->drawn_state_valid && s->drawn_resume_gen == v->pass_resumes;
+    if (!sync || s->bound_pl != pl) {
+        vkCmdBindPipeline(v->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pl);
+        s->bound_pl = pl;
+    }
+    vkCmdBindDescriptorSets(v->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pp->layout, 0, 1, &set, 0, NULL);
+    if (!sync || memcmp(&s->bound_vp, &vp, sizeof vp) != 0) {
+        vkCmdSetViewport(v->cb, 0, 1, &vp);
+        s->bound_vp = vp;
+    }
+    if (!sync || memcmp(&s->bound_sc, &sc, sizeof sc) != 0) {
+        vkCmdSetScissor(v->cb, 0, 1, &sc);
+        s->bound_sc = sc;
+    }
+    if (!sync || s->bound_topo != t) {
+        cmd_set_topology(v->cb, t);
+        s->bound_topo = t;
+    }
+    if (!sync || s->bound_cull != s->cull) {
+        cmd_set_cull(v->cb, s->cull);
+        s->bound_cull = s->cull;
+    }
+    if (!sync || s->bound_front != s->front) {
+        cmd_set_front(v->cb, s->front);
+        s->bound_front = s->front;
+    }
+    if (!sync || memcmp(s->bound_blend, s->blend_color, sizeof s->bound_blend) != 0) {
+        vkCmdSetBlendConstants(v->cb, s->blend_color);
+        memcpy(s->bound_blend, s->blend_color, sizeof s->bound_blend);
+    }
+    s->drawn_state_valid = 1;
+    s->drawn_resume_gen = v->pass_resumes;
     { /* depth and stencil, from the state set (104) and the references (119); off without the attachment */
         const MtldDepthStencil *d = s->ds_obj && s->ds_obj->kind == 8 ? s->ds_obj->ds : NULL;
         int depth_on = d && s->depth_format;
@@ -3974,11 +4211,11 @@ static int vulkan_init(HvVulkan *v) {
         return say(v, "no dynamic rendering/raster state"), -1;
     VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
                                   .queueFamilyIndex = v->queue_family};
-    vkCreateCommandPool(v->dev, &pi, NULL, &v->pool);
+    if (vkCreateCommandPool(v->dev, &pi, NULL, &v->pool) != VK_SUCCESS) return say(v, "no command pool"), -1;
     VkCommandBuffer cbs[EXEC_SLOTS];
     VkCommandBufferAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = v->pool,
                                       .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = EXEC_SLOTS};
-    vkAllocateCommandBuffers(v->dev, &ai, cbs);
+    if (vkAllocateCommandBuffers(v->dev, &ai, cbs) != VK_SUCCESS) return say(v, "no command buffers"), -1;
     VkFenceCreateInfo fi = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 32768}, {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16384},
                                     {VK_DESCRIPTOR_TYPE_SAMPLER, 16384}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2048}};
@@ -3986,8 +4223,9 @@ static int vulkan_init(HvVulkan *v) {
     v->arena_size = 2 << 20;
     for (uint32_t i = 0; i < EXEC_SLOTS; i++) {
         v->slots[i].cb = cbs[i];
-        vkCreateFence(v->dev, &fi, NULL, &v->slots[i].fence);
-        vkCreateDescriptorPool(v->dev, &dpi, NULL, &v->slots[i].dpool);
+        if (vkCreateFence(v->dev, &fi, NULL, &v->slots[i].fence) != VK_SUCCESS ||
+            vkCreateDescriptorPool(v->dev, &dpi, NULL, &v->slots[i].dpool) != VK_SUCCESS)
+            return say(v, "failed to create slot sync objects"), -1;
         if (make_buffer(v, v->arena_size, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &v->slots[i].arena, &v->slots[i].arena_memory,
                         (void **)&v->slots[i].arena_map) != 0)
             return say(v, "out of GPU memory for command arena"), -1;
@@ -4183,6 +4421,7 @@ static void capture_scanout(HvVulkan *v, Surf *sf) {
         if (oneshot_end(v, was) != VK_SUCCESS) return;
     } else if (readback_to(v, sf, target->buffer) != VK_SUCCESS) return;
     const uint8_t *pixels = target->map;
+    if (!pixels) return;
     uint32_t lit[4] = {0}, detail = 0, hash = 2166136261u;
     uint32_t total_lit = 0, total_lit_noisy = 0;
     uint32_t total_lit4 = 0, total_lit_noisy4 = 0;
@@ -4472,6 +4711,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         if (!v || !s) return free(v), free(s), NULL;
         pthread_mutex_init(&v->gpu_lock, NULL);
         pthread_mutex_init(&v->scanout_lock, NULL);
+        pthread_mutex_init(&v->buf_pool_lock, NULL);
         v->lite = lite;
         v->started = time(NULL);
         v->frame_ready = -1;
@@ -4480,6 +4720,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         snprintf(v->spirv_dir, sizeof v->spirv_dir, "%s", dir ? dir : ".");
         if (vulkan_init(v)) {
             say(v, "not available: drawing nothing");
+            pthread_mutex_destroy(&v->buf_pool_lock);
             pthread_mutex_destroy(&v->scanout_lock);
             pthread_mutex_destroy(&v->gpu_lock);
             free(v), free(s);
@@ -4540,11 +4781,16 @@ void hv_pvg_metal_destroy(HvPvgMetal *m) {
         }
         for (uint32_t i = 0; i < EXEC_SLOTS; i++) {
             dig_slot(v, &v->slots[i]);
+            free(v->slots[i].grave);
+            v->slots[i].grave = NULL;
+            v->slots[i].grave_cap = 0;
             if (v->slots[i].fence) vkDestroyFence(v->dev, v->slots[i].fence, NULL);
             if (v->slots[i].dpool) vkDestroyDescriptorPool(v->dev, v->slots[i].dpool, NULL);
             if (v->slots[i].arena) vkDestroyBuffer(v->dev, v->slots[i].arena, NULL);
             if (v->slots[i].arena_memory) vkUnmapMemory(v->dev, v->slots[i].arena_memory), vkFreeMemory(v->dev, v->slots[i].arena_memory, NULL);
         }
+        buf_pool_purge(v);
+        pthread_mutex_destroy(&v->buf_pool_lock);
         pthread_mutex_destroy(&v->comp_lock);
         pthread_cond_destroy(&v->comp_cv);
         say(v, "%llu execs, %llu passes, %llu draws (%llu skipped), %llu pipelines (%llu failed), %llu other encoders skipped",
@@ -4648,9 +4894,9 @@ static void synchronize(HvVulkan *v, const uint32_t *a, uint32_t n) {
             v->synchronized++;
         } else if (o->kind == 2 && o->tex_layout && o->image && o->length && o->length <= (1ull << 30)) {
             if (!o->guest_buf &&
-                make_buffer(v, (o->length + 0x3fff) & ~0x3fffull,
-                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                            &o->guest_buf, &o->guest_mem, &o->guest_map))
+                make_buffer_pooled(v, (o->length + 0x3fff) & ~0x3fffull,
+                                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                   &o->guest_buf, &o->guest_mem, &o->guest_map, &o->guest_alloc_size))
                 continue;
             int was;
             oneshot_begin(v, &was);

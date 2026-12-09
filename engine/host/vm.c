@@ -12,6 +12,7 @@
 #include <signal.h>
 #include <sys/ucontext.h>
 #include <stdio.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
 
@@ -155,13 +156,95 @@ static int fail(char *err, size_t n, const char *msg) {
 /* A branch landing where no translation is (an illegal instruction, or a fault
    fetching one): say where, and which direct branches in translated code lead
    there, for a crash report cannot. */
+static char crash_log_path[512];
+
+void hv_vm_set_crash_log(const char *path) {
+    if (path && path[0]) snprintf(crash_log_path, sizeof crash_log_path, "%s", path);
+    else crash_log_path[0] = 0;
+}
+
+static void wr_str(int fd, const char *s) {
+    size_t len = 0;
+    while (s[len]) len++;
+    while (len > 0) {
+        ssize_t n = write(fd, s, len);
+        if (n <= 0) break;
+        s += n;
+        len -= (size_t)n;
+    }
+}
+
+static void wr_hex64(int fd, uint64_t v) {
+    char buf[18];
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (int i = 0; i < 16; i++) {
+        unsigned d = (unsigned)((v >> ((15 - i) * 4)) & 0xfu);
+        buf[2 + i] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
+    }
+    (void)write(fd, buf, sizeof buf);
+}
+
+static void wr_hex32(int fd, uint32_t v) {
+    char buf[10];
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (int i = 0; i < 8; i++) {
+        unsigned d = (unsigned)((v >> ((7 - i) * 4)) & 0xfu);
+        buf[2 + i] = (char)(d < 10 ? '0' + d : 'a' + (d - 10));
+    }
+    (void)write(fd, buf, sizeof buf);
+}
+
+static void wr_dec(int fd, uint64_t v) {
+    char buf[24];
+    int i = (int)sizeof buf;
+    do {
+        buf[--i] = (char)('0' + (v % 10));
+        v /= 10;
+    } while (v && i > 0);
+    (void)write(fd, buf + i, (size_t)(sizeof buf - i));
+}
+
+static void write_crash_log(int sig, uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fault_addr, uint64_t rx,
+                            uint64_t used, int in_rx) {
+    if (!crash_log_path[0]) return;
+    int fd = open(crash_log_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return;
+    wr_str(fd, "Signal: "); wr_dec(fd, (uint64_t)sig); wr_str(fd, "\n");
+    wr_str(fd, "PC: "); wr_hex64(fd, pc);
+    if (in_rx) {
+        wr_str(fd, " (rx+"); wr_hex64(fd, pc - rx); wr_str(fd, ")");
+    }
+    wr_str(fd, "\nRX base: "); wr_hex64(fd, rx);
+    wr_str(fd, ", used: "); wr_hex64(fd, used); wr_str(fd, "\n");
+    wr_str(fd, "In JIT: "); wr_str(fd, in_rx ? "yes" : "no"); wr_str(fd, "\n");
+    wr_str(fd, "LR: "); wr_hex64(fd, lr); wr_str(fd, ", SP: "); wr_hex64(fd, sp); wr_str(fd, "\n");
+    wr_str(fd, "si_addr: "); wr_hex64(fd, fault_addr); wr_str(fd, "\n");
+    if (in_rx && pc + 4 <= rx + used) {
+        wr_str(fd, "word_at_pc: ");
+        wr_hex32(fd, *(const volatile uint32_t *)(uintptr_t)pc);
+        wr_str(fd, "\n");
+    }
+    int n = ncpus < HV_MAX_CPUS ? ncpus : HV_MAX_CPUS;
+    for (int i = 0; i < n; i++) {
+        wr_str(fd, "vcpu "); wr_dec(fd, (uint64_t)i);
+        wr_str(fd, ": guest_pc="); wr_hex64(fd, cpus[i].pc);
+        wr_str(fd, " el="); wr_dec(fd, cpus[i].el);
+        wr_str(fd, "\n");
+    }
+    close(fd);
+}
+
 static struct sigaction prior_ill, prior_bus, prior_segv;
 static void on_ill(int sig, siginfo_t *info, void *ctx) {
     ucontext_t *uc = ctx;
     uint64_t pc = uc->uc_mcontext->__ss.__pc, rx = (uint64_t)(uintptr_t)m.jit.base, size = (uint64_t)m.jit.capacity * 4;
     uint64_t used = (uint64_t)m.jit.used * 4;
-    int in_rx = pc >= rx && pc < rx + size;
-    int fetch = (uint64_t)(uintptr_t)info->si_addr == pc;
+    int in_rx = rx && pc >= rx && pc < rx + size;
+    uint64_t saddr = info ? (uint64_t)(uintptr_t)info->si_addr : 0;
+    int fetch = info && saddr == pc;
+    write_crash_log(sig, pc, uc->uc_mcontext->__ss.__lr, uc->uc_mcontext->__ss.__sp, saddr, rx, used, in_rx);
     if (sig == SIGILL || in_rx || fetch) {
         fprintf(stderr, "trilithvm: signal %d in translated code: pc %llx (rx %llx size %llx used %llx, pc is rx%+lld), full flushes %llu, lr %llx, addr %p\n",
                 sig, (unsigned long long)pc, (unsigned long long)rx, (unsigned long long)size, (unsigned long long)used, (long long)(pc - rx),

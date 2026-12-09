@@ -110,5 +110,7 @@ void hv_vm_touch_button(int down); /* the pad's full press (a click) */
 int hv_vm_pointer(int *x, int *y);
 /* A small picture of the display, BGRA, width * height * 4 bytes. 0, or -1 before anything shows. */
 int hv_vm_snapshot(uint8_t *bgra, int width, int height);
+/* Async-signal-safe crash log path written inside on_ill() for SIGILL/SIGBUS/SIGSEGV diagnostics. */
+void hv_vm_set_crash_log(const char *path);
 
 #endif

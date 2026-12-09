@@ -117,19 +117,38 @@ void hv_jit_write(HvJitRegion *region, uint32_t *start, const void *src, size_t 
     memcpy((uint8_t *)start + region->rw_diff, src, bytes);
 }
 
+/* Query CTR_EL0 line sizes once so dual-mapped DC/IC maintenance covers every cache line on any ARMv8/v9 CPU. */
+static size_t jit_cache_line(int icache) {
+    static size_t dline;
+    static size_t iline;
+    size_t cached = __atomic_load_n(icache ? &iline : &dline, __ATOMIC_RELAXED);
+    if (cached) return cached;
+    uint64_t ctr = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    size_t dl = (size_t)4u << ((ctr >> 16) & 0xfu);
+    size_t il = (size_t)4u << (ctr & 0xfu);
+    if (dl < 16) dl = 64;
+    if (il < 16) il = 64;
+    __atomic_store_n(&dline, dl, __ATOMIC_RELAXED);
+    __atomic_store_n(&iline, il, __ATOMIC_RELAXED);
+    return icache ? il : dl;
+}
+
 /* The data cache is cleaned at the writable alias and the instruction cache invalidated at the
    executable address: with two mappings, cleaning only one VA is not enough on a VIPT D-cache. */
 static void clean_lines(const HvJitRegion *region, uint32_t *start, size_t words) {
     if (!start || !words) return;
-    uintptr_t a = ((uintptr_t)start + (uintptr_t)region->rw_diff) & ~(uintptr_t)63;
+    size_t stride = jit_cache_line(0);
+    uintptr_t a = ((uintptr_t)start + (uintptr_t)region->rw_diff) & ~(uintptr_t)(stride - 1);
     uintptr_t end = (uintptr_t)(start + words) + (uintptr_t)region->rw_diff;
-    for (; a < end; a += 64) __asm__ volatile("dc cvau, %0" ::"r"(a) : "memory");
+    for (; a < end; a += stride) __asm__ volatile("dc cvau, %0" ::"r"(a) : "memory");
 }
 
 static void ic_lines(uint32_t *start, size_t words) {
     if (!start || !words) return;
-    uintptr_t a = (uintptr_t)start & ~(uintptr_t)63, end = (uintptr_t)(start + words);
-    for (; a < end; a += 64) __asm__ volatile("ic ivau, %0" ::"r"(a) : "memory");
+    size_t stride = jit_cache_line(1);
+    uintptr_t a = (uintptr_t)start & ~(uintptr_t)(stride - 1), end = (uintptr_t)(start + words);
+    for (; a < end; a += stride) __asm__ volatile("ic ivau, %0" ::"r"(a) : "memory");
 }
 
 void hv_jit_finish(HvJitRegion *region, uint32_t *start, size_t words) {
@@ -146,8 +165,11 @@ void hv_jit_finish2(HvJitRegion *region, uint32_t *a, size_t na, uint32_t *b, si
 }
 
 void hv_jit_finish_branch(HvJitRegion *region, uint32_t *word) {
-    uintptr_t w = (uintptr_t)word & ~(uintptr_t)63;
-    __asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %1" ::"r"(w + (uintptr_t)region->rw_diff), "r"(w) : "memory");
+    size_t dmask = jit_cache_line(0) - 1;
+    size_t imask = jit_cache_line(1) - 1;
+    uintptr_t dw = ((uintptr_t)word + (uintptr_t)region->rw_diff) & ~(uintptr_t)dmask;
+    uintptr_t iw = (uintptr_t)word & ~(uintptr_t)imask;
+    __asm__ volatile("dc cvau, %0\n\tdsb ish\n\tic ivau, %1\n\tdsb ish\n\tisb" ::"r"(dw), "r"(iw) : "memory");
 }
 
 uint32_t *hv_jit_reserve(HvJitRegion *region, size_t words) {

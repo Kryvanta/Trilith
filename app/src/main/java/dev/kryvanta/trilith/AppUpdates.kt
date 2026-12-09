@@ -32,6 +32,7 @@ object AppUpdates {
     const val REPO = "Kryvanta/Trilith"
     private const val PREFS = "updates"
     private const val CRASH_FILE = "last-crash.txt"
+    private const val NATIVE_CRASH_FILE = "native_crash.txt"
     private val main by lazy { Handler(Looper.getMainLooper()) }
 
     data class Release(val version: String, val page: String, val apk: String?)
@@ -268,7 +269,9 @@ object AppUpdates {
     // Crash handling
 
     fun installCrashHandler(context: Context) {
-        val file = File(context.applicationContext.filesDir, CRASH_FILE)
+        val appCtx = context.applicationContext
+        runCatching { TrilithCore.setCrashLogPath(File(appCtx.filesDir, NATIVE_CRASH_FILE).absolutePath) }
+        val file = File(appCtx.filesDir, CRASH_FILE)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             runCatching {
@@ -294,12 +297,18 @@ object AppUpdates {
     /** The last run's crash, if any: a Kotlin crash file, else a native crash or ANR Android recorded. Shown once. */
     private fun takeLastReport(context: Context): String? {
         val file = File(context.filesDir, CRASH_FILE)
+        val nativeFile = File(context.filesDir, NATIVE_CRASH_FILE)
         val p = prefs(context)
         val lastSeen = p.getLong("exit_seen", 0L)
         var report: String? = null
         if (file.exists()) {
             report = runCatching { file.readText() }.getOrNull()
             file.delete()
+        }
+        val nativeDetail = if (nativeFile.exists()) {
+            runCatching { nativeFile.readText() }.getOrNull()?.trim().also { nativeFile.delete() }
+        } else {
+            null
         }
         if (Build.VERSION.SDK_INT >= 30) {
             val am = context.getSystemService(ActivityManager::class.java)
@@ -326,9 +335,16 @@ object AppUpdates {
                         exit.processStateSummary?.decodeToString()?.takeIf { it.startsWith("Mac ") }?.let {
                             appendLine("Last VM operation: $it")
                         }
+                        if (!nativeDetail.isNullOrBlank()) {
+                            appendLine()
+                            appendLine(nativeDetail)
+                        }
                     }
                 }
             }
+        }
+        if (report == null && !nativeDetail.isNullOrBlank()) {
+            report = "Exception: Native crash\n\n$nativeDetail"
         }
         return report?.takeIf { it.isNotBlank() }?.let { if (it.length > 6000) it.take(6000) + "\n..." else it }
     }

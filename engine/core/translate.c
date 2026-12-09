@@ -1449,6 +1449,10 @@ static int translate_msr_inline(Emit *e, uint32_t insn, uint64_t pc) {
 #define COMMPAGE_TIMEBASE_OFFSET 0xfffffc088ull
 #define COMMPAGE_TIMEBASE_TYPE   0xfffffc090ull
 static int translate_counter(Emit *e, uint32_t insn, uint64_t pc, int physical) {
+#ifdef __ANDROID__
+    extern int trilith_commpage_type;
+    if (trilith_commpage_type <= 0) return 0; /* unmapped or non-24MHz counter: use helper safely */
+#endif
     static int type = -1;
     if (type < 0) type = *(volatile uint8_t *)(uintptr_t)COMMPAGE_TIMEBASE_TYPE;
     if (type == 0) return 0; /* the kernel's own path: leave it to the helper */
@@ -1700,6 +1704,7 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
     }
     case HV_INSN_BARRIER: {
         uint32_t op2 = (insn >> 5) & 7;
+        uint32_t crm = (insn >> 8) & 0xf;
         if (op2 == 2) {
             put_helper(e, pc, insn, HV_OP_CLREX);
             return 0;
@@ -1712,8 +1717,19 @@ static int translate_one(Emit *e, uint32_t insn, uint64_t pc) {
             else put_branch_exit(e, pc + 4, 0);
             return 1;
         }
-        put(e, insn); /* DSB, DMB, SB */
-        return 0;
+        if (op2 == 4 || op2 == 5 || insn == 0xd50330ffu) {
+            put(e, insn); /* DSB, DMB, SB */
+            return 0;
+        }
+        if (op2 == 1 && (crm & 3u) == 2u) {
+            /* DSB nXS (FEAT_XS): lower safely to standard DSB for the same shareability domain. */
+            uint32_t crm_std = (crm & 0xcu) | 3u;
+            put(e, 0xd503309fu | (crm_std << 8));
+            return 0;
+        }
+        put_helper(e, pc, insn, HV_OP_UNDEF);
+        put_exit(e, pc + 4);
+        return 1;
     }
     case HV_INSN_WAIT:
         if (((insn >> 5) & 7) == 3 || ((insn >> 12) & 0xf) == 1) put_helper(e, pc, insn, HV_OP_WFI); /* WFI, WFIT, WFET */
