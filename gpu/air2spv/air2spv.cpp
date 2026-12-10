@@ -682,6 +682,10 @@ struct Translator {
             r = intrinsic(Intrinsic::ctpop, {a(0)}, t);
         } else if (t->isIntOrIntVectorTy() && op == "reverse_bits") {
             r = intrinsic(Intrinsic::bitreverse, {a(0)}, t);
+        } else if ((sgn || uns) && t->isIntOrIntVectorTy() && (op == "add_sat" || op == "sub_sat")) {
+            Intrinsic::ID id = op == "add_sat" ? (sgn ? Intrinsic::sadd_sat : Intrinsic::uadd_sat)
+                                               : (sgn ? Intrinsic::ssub_sat : Intrinsic::usub_sat);
+            r = intrinsic(id, {a(0), a(1)}, t);
         } else
         if (op == "fmax" || op == "fmin") r = intrinsic(op == "fmax" ? Intrinsic::maxnum : Intrinsic::minnum, {a(0), a(1)}, t);
         else if (op == "fmax3") r = intrinsic(Intrinsic::maxnum, {intrinsic(Intrinsic::maxnum, {a(0), a(1)}, t), a(2)}, t);
@@ -697,6 +701,9 @@ struct Translator {
         else if (op == "rsqrt") r = B.CreateFDiv(vecSplat(a(0), 1), intrinsic(Intrinsic::sqrt, {a(0)}, t));
         else if (op == "fabs") r = intrinsic(Intrinsic::fabs, {a(0)}, t);
         else if (op == "fma") r = intrinsic(Intrinsic::fma, {a(0), a(1), a(2)}, t);
+        else if (op == "mad" && call->arg_size() >= 3) r = B.CreateFAdd(B.CreateFMul(a(0), a(1)), a(2));
+        else if (op == "fdim" && call->arg_size() >= 2)
+            r = intrinsic(Intrinsic::maxnum, {B.CreateFSub(a(0), a(1)), vecSplat(a(0), 0.0)}, t);
         else if (op == "copysign") {
             unsigned bits = t->getScalarSizeInBits();
             Type *it = IntegerType::get(C, bits);
@@ -754,6 +761,9 @@ struct Translator {
         else if (op == "sin") r = intrinsic(Intrinsic::sin, {a(0)}, t);
         else if (op == "cos") r = intrinsic(Intrinsic::cos, {a(0)}, t);
         else if (op == "tan") r = intrinsic(Intrinsic::tan, {a(0)}, t);
+        else if (op == "sinpi") r = intrinsic(Intrinsic::sin, {B.CreateFMul(a(0), vecSplat(a(0), 3.14159265358979323846))}, t);
+        else if (op == "cospi") r = intrinsic(Intrinsic::cos, {B.CreateFMul(a(0), vecSplat(a(0), 3.14159265358979323846))}, t);
+        else if (op == "tanpi") r = intrinsic(Intrinsic::tan, {B.CreateFMul(a(0), vecSplat(a(0), 3.14159265358979323846))}, t);
         else if (op == "asin") r = intrinsic(Intrinsic::asin, {a(0)}, t);
         else if (op == "acos") r = intrinsic(Intrinsic::acos, {a(0)}, t);
         else if (op == "atan") r = intrinsic(Intrinsic::atan, {a(0)}, t);
@@ -770,10 +780,11 @@ struct Translator {
             Value *x = a(0), *one = vecSplat(x, 1.0);
             r = B.CreateFMul(vecSplat(x, 0.5), intrinsic(Intrinsic::log, {B.CreateFDiv(B.CreateFAdd(one, x), B.CreateFSub(one, x))}, t));
         }
-        else if (op == "sincos") {
+        else if (op == "sincos" || op == "sincospi") {
             Type *st = a(0)->getType();
-            Value *s = intrinsic(Intrinsic::sin, {a(0)}, st);
-            Value *c = intrinsic(Intrinsic::cos, {a(0)}, st);
+            Value *ang = op == "sincospi" ? B.CreateFMul(a(0), vecSplat(a(0), 3.14159265358979323846)) : a(0);
+            Value *s = intrinsic(Intrinsic::sin, {ang}, st);
+            Value *c = intrinsic(Intrinsic::cos, {ang}, st);
             if (auto *strTy = dyn_cast<StructType>(t); strTy && strTy->getNumElements() >= 2) {
                 r = B.CreateInsertValue(B.CreateInsertValue(PoisonValue::get(t), s, 0), c, 1);
             } else if (call->arg_size() >= 2 && a(1)->getType()->isPointerTy()) {
@@ -839,6 +850,30 @@ struct Translator {
                 Value *d = B.CreateVectorSplat(vt->getNumElements(), B.CreateCall(f, {vn, vi}));
                 r = B.CreateFSub(vi, B.CreateFMul(vecSplat(vi, 2.0), B.CreateFMul(d, vn)));
             }
+        } else if (op == "faceforward" && call->arg_size() >= 3) {
+            Value *N = a(0), *I = a(1), *Nref = a(2);
+            Type *st = t->isVectorTy() ? cast<FixedVectorType>(t)->getElementType() : t;
+            Value *d = t->isVectorTy()
+                           ? B.CreateCall(spv("fdot", st, {t, t}, {t}), {Nref, I})
+                           : B.CreateFMul(Nref, I);
+            r = B.CreateSelect(B.CreateFCmpOLT(d, ConstantFP::get(st, 0.0)), N, B.CreateFNeg(N));
+        } else if (op == "refract" && call->arg_size() >= 3) {
+            Value *I = a(0), *N = a(1), *etaIn = a(2);
+            auto *vt = dyn_cast<FixedVectorType>(t);
+            Type *st = vt ? vt->getElementType() : t;
+            Value *etaS = etaIn->getType()->isVectorTy() ? B.CreateExtractElement(etaIn, (uint64_t)0) : etaIn;
+            Value *etaV = vt ? (etaIn->getType()->isVectorTy() ? etaIn : B.CreateVectorSplat(vt->getNumElements(), etaS)) : etaS;
+            Value *ndoti = vt ? B.CreateCall(spv("fdot", st, {t, t}, {t}), {N, I}) : B.CreateFMul(N, I);
+            Value *one = ConstantFP::get(st, 1.0);
+            Value *zero = ConstantFP::get(st, 0.0);
+            Value *eta2 = B.CreateFMul(etaS, etaS);
+            Value *ndoti2 = B.CreateFMul(ndoti, ndoti);
+            Value *k = B.CreateFSub(one, B.CreateFMul(eta2, B.CreateFSub(one, ndoti2)));
+            Value *kSafe = intrinsic(Intrinsic::maxnum, {k, zero}, st);
+            Value *factorS = B.CreateFAdd(B.CreateFMul(etaS, ndoti), intrinsic(Intrinsic::sqrt, {kSafe}, st));
+            Value *factorV = vt ? B.CreateVectorSplat(vt->getNumElements(), factorS) : factorS;
+            Value *res = B.CreateFSub(B.CreateFMul(etaV, I), B.CreateFMul(factorV, N));
+            r = B.CreateSelect(B.CreateFCmpOLT(k, zero), ConstantFP::get(t, 0.0), res);
         } else if (op == "isnan" || op == "isinf" || op == "isfinite" || op == "signbit") {
             Value *x = a(0);
             unsigned bits = x->getType()->getScalarSizeInBits();

@@ -474,7 +474,7 @@ void hv_vm_cpu_qos(void) {
     hv_vm_prepare_cpu_thread();
     /* HV_QOS=ui|init|default (testing): the class the guest's CPUs run at. */
     const char *q = getenv("HV_QOS");
-#if TARGET_OS_IPHONE
+#if TARGET_OS_IPHONE || TARGET_OS_ANDROID
     qos_class_t c = QOS_CLASS_USER_INITIATED;
 #else
     qos_class_t c = QOS_CLASS_DEFAULT;

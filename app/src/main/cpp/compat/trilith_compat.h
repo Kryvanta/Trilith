@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -126,8 +127,18 @@ static inline void sys_icache_invalidate(void *start, size_t len) {
 typedef struct { uint32_t v; } os_unfair_lock;
 #define OS_UNFAIR_LOCK_INIT ((os_unfair_lock){0})
 static inline void os_unfair_lock_lock(os_unfair_lock *l) {
-    for (unsigned spins = 0; __atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE); spins++)
-        if (spins > 64) sched_yield();
+    for (unsigned spins = 0; ; spins++) {
+        if (!__atomic_load_n(&l->v, __ATOMIC_RELAXED) &&
+            !__atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE))
+            return;
+        if (spins > 64) {
+            sched_yield();
+        } else {
+#if defined(__aarch64__)
+            __asm__ volatile("yield" ::: "memory");
+#endif
+        }
+    }
 }
 static inline int os_unfair_lock_trylock(os_unfair_lock *l) { return !__atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE); }
 static inline void os_unfair_lock_unlock(os_unfair_lock *l) { __atomic_store_n(&l->v, 0, __ATOMIC_RELEASE); }
@@ -136,8 +147,22 @@ typedef enum {
     QOS_CLASS_USER_INTERACTIVE = 0x21, QOS_CLASS_USER_INITIATED = 0x19, QOS_CLASS_DEFAULT = 0x15,
     QOS_CLASS_UTILITY = 0x11, QOS_CLASS_BACKGROUND = 0x09, QOS_CLASS_UNSPECIFIED = 0
 } qos_class_t;
-/* Later: setpriority() per thread, and pinning CPU threads to the big cores. */
-static inline int pthread_set_qos_class_self_np(qos_class_t q, int rel) { (void)q, (void)rel; return 0; }
+/* Map Darwin QoS classes to per-thread Linux nice priorities on Android. */
+static inline int pthread_set_qos_class_self_np(qos_class_t q, int rel) {
+    (void)rel;
+    int prio = 0;
+    switch (q) {
+    case QOS_CLASS_USER_INTERACTIVE: prio = -8; break;
+    case QOS_CLASS_USER_INITIATED:   prio = -4; break;
+    case QOS_CLASS_UTILITY:          prio = 4;  break;
+    case QOS_CLASS_BACKGROUND:       prio = 10; break;
+    case QOS_CLASS_DEFAULT:
+    case QOS_CLASS_UNSPECIFIED:
+    default:                         prio = 0;  break;
+    }
+    (void)setpriority(PRIO_PROCESS, 0, prio);
+    return 0;
+}
 
 /* Futex-backed ulock (trilith_compat.c) */
 int __ulock_wait(uint32_t operation, void *addr, uint64_t value, uint32_t timeout_us);

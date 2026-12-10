@@ -112,6 +112,11 @@ int hv_disk_flush(HvDisk *d) {
     switch (hv_knob[HV_K_FLUSH]) {
     case 1: return 0;
     case 2: return fcntl(d->fd, F_BARRIERFSYNC) == -1 ? -1 : 0;
-    default: return fsync(d->fd);
+    default:
+#ifdef __ANDROID__
+        return fdatasync(d->fd);
+#else
+        return fsync(d->fd);
+#endif
     }
 }

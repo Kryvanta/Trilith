@@ -136,6 +136,7 @@ extern int hv_pvg_vulkan_probe(char *out, size_t cap);
 extern int hv_pvg_air2spv_available(void);
 extern int hv_pvg_vulkan_wait_frame(uint64_t previous_generation, int timeout_ms);
 extern void hv_pvg_vulkan_wake_frame(void);
+extern void hv_pvg_vulkan_trim_memory(int aggressive);
 
 JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_selfTest(JNIEnv *env, jclass cls) {
     (void)cls;
@@ -734,6 +735,11 @@ JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_waitFrame(JNIEn
 JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_wakeFrame(JNIEnv *env, jclass cls) {
     (void)env, (void)cls;
     hv_pvg_vulkan_wake_frame();
+}
+
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_trimMemory(JNIEnv *env, jclass cls, jboolean aggressive) {
+    (void)env, (void)cls;
+    hv_pvg_vulkan_trim_memory(aggressive ? 1 : 0);
 }
 
 /* Input: the Mac's Magic Trackpad 2, its mouse buttons and its keyboard (trilith-vm.h) */

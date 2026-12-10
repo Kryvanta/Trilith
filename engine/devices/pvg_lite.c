@@ -377,7 +377,9 @@ int hv_pvg_lite_old_driver(HvPvgLite *p) { return p->old_driver; }
 
 /* A stamp Metal finished: the guest sees it and the next poll raises the interrupt. */
 void hv_pvg_lite_complete(HvPvgLite *p, uint32_t ch, uint32_t stamp) {
-    if (getenv("HV_PVG_IRQ_LOG")) {
+    static int irq_log = -1;
+    if (irq_log < 0) irq_log = getenv("HV_PVG_IRQ_LOG") != NULL;
+    if (irq_log) {
         static int told;
         if (told++ < 200) fprintf(stderr, "pvgirq complete ch %u stamp %x\n", ch, stamp);
     }
@@ -675,11 +677,21 @@ static void do_channel(HvPvgLite *p, uint32_t ch) {
             }
         }
         if (blocked) break;
+        uint32_t *copy = NULL;
+        if (p->metal) {
+            copy = malloc(hdr[1]);
+            if (!copy) {
+                static int told_oom;
+                if (told_oom++ < 8)
+                    fprintf(stderr, "trilithvm: pvg-lite: channel %u out of memory (%u bytes)\n", ch, hdr[1]);
+                p->chan_pending |= 1u << ch;
+                break;
+            }
+            ring_read(p, table, size, rd, copy, hdr[1]);
+        }
         channel_command(p, table, size, rd, hdr);
         p->submitted[ch] = hdr[2];
-        if (p->metal) {
-            uint32_t *copy = malloc(hdr[1]);
-            ring_read(p, table, size, rd, copy, hdr[1]);
+        if (copy) {
             hv_pvg_metal_submit(p->metal, p, ch, copy, hdr[1]);
         } else {
             last = hdr[2], any = 1;
@@ -797,7 +809,9 @@ static uint64_t gfx_read(void *opaque, uint64_t off, unsigned size) {
     HvPvgLite *p = opaque;
     uint64_t v = 0;
     if (off < 0x2000) reg_reads[off / 4]++;
-    if (getenv("HV_PVG_IRQ_LOG")) { /* debugging the boot-time GPU restarts: what the interrupt handler reads */
+    static int irq_log = -1;
+    if (irq_log < 0) irq_log = getenv("HV_PVG_IRQ_LOG") != NULL;
+    if (irq_log) { /* debugging the boot-time GPU restarts: what the interrupt handler reads */
         static int told;
         if ((off == 0x1014 || off == 0x1018 || off == 0x102c) && told < 400) {
             told++;
@@ -829,7 +843,9 @@ static uint64_t gfx_read(void *opaque, uint64_t off, unsigned size) {
         if (on && off == creg && p->display_pa) {
             uint8_t *d = hv_phys_ptr(p->m, p->display_pa, 0x4000);
             uint32_t ev = d ? *(uint32_t *)(d + 0x100) & *(uint32_t *)(d + 0x104) : 0;
-            if (getenv("HV_PVG_CAUSE_VBLANK_ONLY")) ev &= 0xa; /* swaps done and refreshes, not the mode change */
+            static int vblank_only = -1;
+            if (vblank_only < 0) vblank_only = getenv("HV_PVG_CAUSE_VBLANK_ONLY") != NULL;
+            if (vblank_only) ev &= 0xa; /* swaps done and refreshes, not the mode change */
             if (ev) v |= cval ? cval : ev; /* value 0: the pending events themselves */
         }
     }

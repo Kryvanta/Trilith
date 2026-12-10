@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -1814,6 +1815,16 @@ class MainActivity : Activity() {
     override fun onPause() {
         ui.removeCallbacks(telemetryPoll)
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        MacService.trimMemoryAsync(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        MacService.trimMemoryAsync(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, forceAggressive = true)
     }
 
     override fun onDestroy() {

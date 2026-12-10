@@ -78,4 +78,7 @@ object TrilithCore {
 
     /** Wake any thread blocked in [waitFrame] (called on pause, stop, or surface teardown). */
     @JvmStatic external fun wakeFrame()
+
+    /** Release cached GPU pools and shader caches when Android signals memory pressure. */
+    @JvmStatic external fun trimMemory(aggressive: Boolean)
 }

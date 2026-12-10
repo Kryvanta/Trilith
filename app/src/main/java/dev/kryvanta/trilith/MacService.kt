@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -60,6 +61,16 @@ class MacService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        trimMemoryAsync(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        trimMemoryAsync(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND, forceAggressive = true)
     }
 
     override fun onDestroy() {
@@ -144,6 +155,22 @@ class MacService : Service() {
             synchronized(pauseLock) {
                 pendingPauseRunnable?.let { mainHandler.removeCallbacks(it) }
                 pendingPauseRunnable = null
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        fun trimMemoryAsync(level: Int, forceAggressive: Boolean = false) {
+            if (!forceAggressive && level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+            val st = TrilithCore.state()
+            if (st != 1 && st != 4) return
+            val aggressive = forceAggressive ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE
+            lifecycleExecutor.execute {
+                val cur = TrilithCore.state()
+                if (cur == 1 || cur == 4) {
+                    runCatching { TrilithCore.trimMemory(aggressive) }
+                }
             }
         }
 
