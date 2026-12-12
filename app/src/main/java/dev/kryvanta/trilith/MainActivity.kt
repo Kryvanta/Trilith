@@ -1303,6 +1303,8 @@ class MainActivity : Activity() {
                     Toast.makeText(this, getString(R.string.snapshot_saved_toast, savedSize), Toast.LENGTH_LONG).show()
                     switchToScreen(Screen.HUB)
                 } else {
+                    placeholder.text = "Mac display"
+                    placeholder.visibility = if (hasFrame) View.GONE else View.VISIBLE
                     updateSessionLayout()
                     Toast.makeText(this, err, Toast.LENGTH_LONG).show()
                 }
