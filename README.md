@@ -19,6 +19,7 @@
 - ARM64 JIT, software MMU, virtual Mac hardware, and Vulkan Metal-to-SPIR-V shader translation.
 - Suspend/Resume snapshots, WebDAV file sharing, and 2-way clipboard sync.
 - External display output and USB/Bluetooth mouse, keyboard, and virtual trackpad input.
+- Experimental Metal GPU on Adreno 6xx/7xx through Ambrosia, reims-vgpu and Turnip ([details](docs/experimental-gpu.md)).
 
 ## Requirements
 
