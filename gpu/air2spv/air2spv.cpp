@@ -656,6 +656,18 @@ struct Translator {
         op = op.take_until([](char c) { return c == '.'; });
         Type *t = call->getType();
         auto a = [&](unsigned i) { return call->getArgOperand(i); };
+        auto matchInt = [&](Value *v) -> Value * {
+            Type *el = t->getScalarType();
+            if (v->getType()->getScalarType() != el) {
+                Type *castTy = v->getType()->isVectorTy()
+                                   ? (Type *)FixedVectorType::get(el, cast<FixedVectorType>(v->getType())->getNumElements())
+                                   : el;
+                v = B.CreateZExtOrTrunc(v, castTy);
+            }
+            if (auto *vt = dyn_cast<FixedVectorType>(t); vt && !v->getType()->isVectorTy())
+                v = B.CreateVectorSplat(vt->getNumElements(), v);
+            return v;
+        };
         Value *r = nullptr;
         /* integer max/min/clamp/abs: air.max.s.v2i32, air.min.u.i32... (VideoToolbox's VTMTSComputeFunction) */
         bool sgn = name.contains(".s."), uns = name.contains(".u.");
@@ -686,6 +698,110 @@ struct Translator {
             Intrinsic::ID id = op == "add_sat" ? (sgn ? Intrinsic::sadd_sat : Intrinsic::uadd_sat)
                                                : (sgn ? Intrinsic::ssub_sat : Intrinsic::usub_sat);
             r = intrinsic(id, {a(0), a(1)}, t);
+        } else if ((sgn || uns) && t->isIntOrIntVectorTy() && op == "mulhi" && call->arg_size() >= 2) {
+            unsigned bits = t->getScalarSizeInBits();
+            if (bits == 8 || bits == 16) {
+                Type *wt = IntegerType::get(C, 32);
+                if (auto *vt = dyn_cast<FixedVectorType>(t)) wt = FixedVectorType::get(wt, vt->getNumElements());
+                Value *wa = sgn ? B.CreateSExt(a(0), wt) : B.CreateZExt(a(0), wt);
+                Value *wb = sgn ? B.CreateSExt(a(1), wt) : B.CreateZExt(a(1), wt);
+                Value *prod = B.CreateMul(wa, wb);
+                Constant *sh = ConstantInt::get(wt, bits);
+                r = B.CreateTrunc(sgn ? B.CreateAShr(prod, sh) : B.CreateLShr(prod, sh), t);
+            } else if (bits == 32) {
+                Value *x = a(0), *y = a(1);
+                Constant *c16 = ConstantInt::get(t, 16), *c31 = ConstantInt::get(t, 31), *m16 = ConstantInt::get(t, 0xffffu);
+                Value *x0 = B.CreateAnd(x, m16), *x1 = B.CreateLShr(x, c16);
+                Value *y0 = B.CreateAnd(y, m16), *y1 = B.CreateLShr(y, c16);
+                Value *lo0 = B.CreateMul(x0, y0);
+                Value *t1 = B.CreateAdd(B.CreateMul(x1, y0), B.CreateLShr(lo0, c16));
+                Value *t2 = B.CreateAdd(B.CreateMul(x0, y1), B.CreateAnd(t1, m16));
+                Value *uhi = B.CreateAdd(B.CreateAdd(B.CreateMul(x1, y1), B.CreateLShr(t1, c16)), B.CreateLShr(t2, c16));
+                if (sgn) {
+                    Value *adjX = B.CreateAnd(B.CreateAShr(x, c31), y);
+                    Value *adjY = B.CreateAnd(B.CreateAShr(y, c31), x);
+                    r = B.CreateSub(B.CreateSub(uhi, adjX), adjY);
+                } else {
+                    r = uhi;
+                }
+            } else {
+                return false;
+            }
+        } else if (t->isIntOrIntVectorTy() && op == "rotate" && call->arg_size() >= 2) {
+            unsigned bits = t->getScalarSizeInBits();
+            if (!bits || (bits & (bits - 1)) != 0) return false;
+            Constant *mask = ConstantInt::get(t, bits - 1);
+            Constant *cBits = ConstantInt::get(t, bits);
+            Value *shift = matchInt(a(1));
+            Value *s = B.CreateAnd(shift, mask);
+            Value *inv = B.CreateAnd(B.CreateSub(cBits, s), mask);
+            r = B.CreateOr(B.CreateShl(a(0), s), B.CreateLShr(a(0), inv));
+        } else if ((sgn || uns) && t->isIntOrIntVectorTy() && op == "extract_bits" && call->arg_size() >= 3) {
+            unsigned bits = t->getScalarSizeInBits();
+            if (bits < 2) return false;
+            auto promote32 = [&](Value *v) -> Value * {
+                unsigned srcBits = v->getType()->getScalarSizeInBits();
+                unsigned wideBits = srcBits > 32 ? srcBits : 32;
+                Type *wt = IntegerType::get(C, wideBits);
+                if (auto *vt = dyn_cast<FixedVectorType>(t)) wt = FixedVectorType::get(wt, vt->getNumElements());
+                if (auto *vt = dyn_cast<FixedVectorType>(t); vt && !v->getType()->isVectorTy()) {
+                    Value *sv = B.CreateZExtOrTrunc(v, IntegerType::get(C, wideBits));
+                    return B.CreateVectorSplat(vt->getNumElements(), sv);
+                }
+                return srcBits == wideBits ? v : B.CreateZExt(v, wt);
+            };
+            Value *offW = promote32(a(1)), *cntW = promote32(a(2));
+            Type *wt = offW->getType();
+            Constant *cZero = ConstantInt::get(t, 0), *cOne = ConstantInt::get(t, 1);
+            Constant *cBits = ConstantInt::get(t, bits), *cMaxShift = ConstantInt::get(t, bits - 1);
+            Constant *cAllOnes = ConstantInt::get(t, ~0ull);
+            Constant *cZeroW = ConstantInt::get(wt, 0), *cBitsW = ConstantInt::get(wt, bits), *cMaxShiftW = ConstantInt::get(wt, bits - 1);
+            Value *off = B.CreateTrunc(intrinsic(Intrinsic::umin, {offW, cMaxShiftW}, wt), t);
+            Value *cntClamp = B.CreateTrunc(intrinsic(Intrinsic::umin, {cntW, cBitsW}, wt), t);
+            Value *cntLess = intrinsic(Intrinsic::umin, {cntClamp, cMaxShift}, t);
+            Value *mLess = B.CreateSub(B.CreateShl(cOne, cntLess), cOne);
+            Value *isFull = B.CreateICmpUGE(cntClamp, cBits);
+            Value *mask = B.CreateSelect(isFull, cAllOnes, mLess);
+            Value *uval = B.CreateAnd(B.CreateLShr(a(0), off), mask);
+            Value *val = uval;
+            if (sgn) {
+                Value *cntDec = B.CreateSub(intrinsic(Intrinsic::umax, {cntClamp, cOne}, t), cOne);
+                Value *shiftUp = B.CreateSub(cMaxShift, cntDec);
+                val = B.CreateAShr(B.CreateShl(uval, shiftUp), shiftUp);
+            }
+            Value *validOff = B.CreateICmpULT(offW, cBitsW);
+            Value *isZeroCnt = B.CreateICmpEQ(cntW, cZeroW);
+            r = B.CreateSelect(isZeroCnt, cZero, B.CreateSelect(validOff, val, cZero));
+        } else if (t->isIntOrIntVectorTy() && op == "insert_bits" && call->arg_size() >= 4) {
+            unsigned bits = t->getScalarSizeInBits();
+            if (bits < 2) return false;
+            auto promote32 = [&](Value *v) -> Value * {
+                unsigned srcBits = v->getType()->getScalarSizeInBits();
+                unsigned wideBits = srcBits > 32 ? srcBits : 32;
+                Type *wt = IntegerType::get(C, wideBits);
+                if (auto *vt = dyn_cast<FixedVectorType>(t)) wt = FixedVectorType::get(wt, vt->getNumElements());
+                if (auto *vt = dyn_cast<FixedVectorType>(t); vt && !v->getType()->isVectorTy()) {
+                    Value *sv = B.CreateZExtOrTrunc(v, IntegerType::get(C, wideBits));
+                    return B.CreateVectorSplat(vt->getNumElements(), sv);
+                }
+                return srcBits == wideBits ? v : B.CreateZExt(v, wt);
+            };
+            Value *offW = promote32(a(2)), *cntW = promote32(a(3));
+            Type *wt = offW->getType();
+            Constant *cZero = ConstantInt::get(t, 0), *cOne = ConstantInt::get(t, 1);
+            Constant *cBits = ConstantInt::get(t, bits), *cMaxShift = ConstantInt::get(t, bits - 1);
+            Constant *cAllOnes = ConstantInt::get(t, ~0ull);
+            Constant *cZeroW = ConstantInt::get(wt, 0), *cBitsW = ConstantInt::get(wt, bits), *cMaxShiftW = ConstantInt::get(wt, bits - 1);
+            Value *off = B.CreateTrunc(intrinsic(Intrinsic::umin, {offW, cMaxShiftW}, wt), t);
+            Value *cntClamp = B.CreateTrunc(intrinsic(Intrinsic::umin, {cntW, cBitsW}, wt), t);
+            Value *cntLess = intrinsic(Intrinsic::umin, {cntClamp, cMaxShift}, t);
+            Value *mLess = B.CreateSub(B.CreateShl(cOne, cntLess), cOne);
+            Value *mask = B.CreateSelect(B.CreateICmpEQ(cntW, cZeroW), cZero,
+                                         B.CreateSelect(B.CreateICmpUGE(cntClamp, cBits), cAllOnes, mLess));
+            Value *validOff = B.CreateICmpULT(offW, cBitsW);
+            Value *fieldMask = B.CreateSelect(validOff, B.CreateShl(mask, off), cZero);
+            Value *insBits = B.CreateSelect(validOff, B.CreateShl(B.CreateAnd(a(1), mask), off), cZero);
+            r = B.CreateOr(B.CreateAnd(a(0), B.CreateNot(fieldMask)), insBits);
         } else
         if (op == "fmax" || op == "fmin") r = intrinsic(op == "fmax" ? Intrinsic::maxnum : Intrinsic::minnum, {a(0), a(1)}, t);
         else if (op == "fmax3") r = intrinsic(Intrinsic::maxnum, {intrinsic(Intrinsic::maxnum, {a(0), a(1)}, t), a(2)}, t);
@@ -699,6 +815,7 @@ struct Translator {
         else if (op == "clamp") r = intrinsic(Intrinsic::minnum, {intrinsic(Intrinsic::maxnum, {a(0), a(1)}, t), a(2)}, t);
         else if (op == "sqrt") r = intrinsic(Intrinsic::sqrt, {a(0)}, t);
         else if (op == "rsqrt") r = B.CreateFDiv(vecSplat(a(0), 1), intrinsic(Intrinsic::sqrt, {a(0)}, t));
+        else if (op == "recip") r = B.CreateFDiv(vecSplat(a(0), 1.0), a(0));
         else if (op == "fabs") r = intrinsic(Intrinsic::fabs, {a(0)}, t);
         else if (op == "fma") r = intrinsic(Intrinsic::fma, {a(0), a(1), a(2)}, t);
         else if (op == "mad" && call->arg_size() >= 3) r = B.CreateFAdd(B.CreateFMul(a(0), a(1)), a(2));
@@ -715,6 +832,10 @@ struct Translator {
         else if (op == "fmod") {
             Value *q = intrinsic(Intrinsic::trunc, {B.CreateFDiv(a(0), a(1))}, t);
             r = B.CreateFSub(a(0), B.CreateFMul(a(1), q));
+        }
+        else if (op == "remainder" && call->arg_size() >= 2) {
+            Value *q = intrinsic(Intrinsic::rint, {B.CreateFDiv(a(0), a(1))}, t);
+            r = B.CreateFSub(a(0), B.CreateFMul(q, a(1)));
         }
         else if (op == "step") {
             Value *lt = B.CreateFCmpOLT(a(1), a(0));
@@ -753,9 +874,11 @@ struct Translator {
             r = B.CreateSelect(B.CreateFCmpOEQ(y, zero), one, p);
         }
         else if (op == "exp") r = intrinsic(Intrinsic::exp, {a(0)}, t);
+        else if (op == "expm1") r = B.CreateFSub(intrinsic(Intrinsic::exp, {a(0)}, t), vecSplat(a(0), 1.0));
         else if (op == "exp2") r = intrinsic(Intrinsic::exp2, {a(0)}, t);
         else if (op == "exp10") r = intrinsic(Intrinsic::exp2, {B.CreateFMul(a(0), vecSplat(a(0), 3.3219280948873623))}, t);
         else if (op == "log") r = intrinsic(Intrinsic::log, {a(0)}, t);
+        else if (op == "log1p") r = intrinsic(Intrinsic::log, {B.CreateFAdd(vecSplat(a(0), 1.0), a(0))}, t);
         else if (op == "log2") r = intrinsic(Intrinsic::log2, {a(0)}, t);
         else if (op == "log10") r = B.CreateFMul(intrinsic(Intrinsic::log2, {a(0)}, t), vecSplat(a(0), 0.3010299956639812));
         else if (op == "sin") r = intrinsic(Intrinsic::sin, {a(0)}, t);
@@ -767,6 +890,11 @@ struct Translator {
         else if (op == "asin") r = intrinsic(Intrinsic::asin, {a(0)}, t);
         else if (op == "acos") r = intrinsic(Intrinsic::acos, {a(0)}, t);
         else if (op == "atan") r = intrinsic(Intrinsic::atan, {a(0)}, t);
+        else if (op == "asinpi") r = B.CreateFMul(intrinsic(Intrinsic::asin, {a(0)}, t), vecSplat(a(0), 0.31830988618379067));
+        else if (op == "acospi") r = B.CreateFMul(intrinsic(Intrinsic::acos, {a(0)}, t), vecSplat(a(0), 0.31830988618379067));
+        else if (op == "atanpi") r = B.CreateFMul(intrinsic(Intrinsic::atan, {a(0)}, t), vecSplat(a(0), 0.31830988618379067));
+        else if (op == "radians") r = B.CreateFMul(a(0), vecSplat(a(0), 0.017453292519943295));
+        else if (op == "degrees") r = B.CreateFMul(a(0), vecSplat(a(0), 57.29577951308232));
         else if (op == "sinh") r = intrinsic(Intrinsic::sinh, {a(0)}, t);
         else if (op == "cosh") r = intrinsic(Intrinsic::cosh, {a(0)}, t);
         else if (op == "tanh") r = intrinsic(Intrinsic::tanh, {a(0)}, t);
@@ -795,6 +923,34 @@ struct Translator {
             }
         }
         else if (op == "atan2") r = intrinsic(Intrinsic::atan2, {a(0), a(1)}, t);
+        else if (op == "atan2pi") r = B.CreateFMul(intrinsic(Intrinsic::atan2, {a(0), a(1)}, t), vecSplat(a(0), 0.31830988618379067));
+        else if (op == "hypot" && call->arg_size() >= 2) {
+            if (t->getScalarSizeInBits() == 16) {
+                Type *ft = Type::getFloatTy(C);
+                if (auto *vt = dyn_cast<FixedVectorType>(t)) ft = FixedVectorType::get(ft, vt->getNumElements());
+                Value *fx = B.CreateFPExt(a(0), ft), *fy = B.CreateFPExt(a(1), ft);
+                r = B.CreateFPTrunc(intrinsic(Intrinsic::sqrt, {B.CreateFAdd(B.CreateFMul(fx, fx), B.CreateFMul(fy, fy))}, ft), t);
+            } else {
+                Value *x = a(0), *y = a(1);
+                r = intrinsic(Intrinsic::sqrt, {B.CreateFAdd(B.CreateFMul(x, x), B.CreateFMul(y, y))}, t);
+            }
+        } else if (op == "ldexp" && call->arg_size() >= 2) {
+            Value *e = a(1);
+            if (auto *vt = dyn_cast<FixedVectorType>(t); vt && !e->getType()->isVectorTy()) {
+                e = B.CreateVectorSplat(vt->getNumElements(), e);
+            }
+            if (e->getType()->isFPOrFPVectorTy()) {
+                if (e->getType() != t) {
+                    e = e->getType()->getScalarSizeInBits() < t->getScalarSizeInBits() ? B.CreateFPExt(e, t) : B.CreateFPTrunc(e, t);
+                }
+            } else {
+                e = B.CreateSIToFP(e, t);
+            }
+            Value *halfE = B.CreateFMul(e, vecSplat(a(0), 0.5));
+            Value *e1 = intrinsic(Intrinsic::floor, {halfE}, t);
+            Value *e2 = B.CreateFSub(e, e1);
+            r = B.CreateFMul(B.CreateFMul(a(0), intrinsic(Intrinsic::exp2, {e1}, t)), intrinsic(Intrinsic::exp2, {e2}, t));
+        }
         else if (op == "sign") {
             Type *ty = a(0)->getType();
             Value *pos = B.CreateUIToFP(B.CreateFCmpOGT(a(0), ConstantFP::get(ty, 0)), ty);
@@ -811,12 +967,26 @@ struct Translator {
                 FunctionCallee f = spv("fdot", t, {x->getType(), x->getType()}, {x->getType()});
                 r = intrinsic(Intrinsic::sqrt, {B.CreateCall(f, {x, x})}, t);
             }
+        } else if (op == "length_squared") {
+            Value *x = a(0);
+            if (!x->getType()->isVectorTy()) r = B.CreateFMul(x, x);
+            else {
+                FunctionCallee f = spv("fdot", t, {x->getType(), x->getType()}, {x->getType()});
+                r = B.CreateCall(f, {x, x});
+            }
         } else if (op == "distance") {
             Value *d = B.CreateFSub(a(0), a(1));
             if (!d->getType()->isVectorTy()) r = intrinsic(Intrinsic::fabs, {d}, t);
             else {
                 FunctionCallee f = spv("fdot", t, {d->getType(), d->getType()}, {d->getType()});
                 r = intrinsic(Intrinsic::sqrt, {B.CreateCall(f, {d, d})}, t);
+            }
+        } else if (op == "distance_squared" && call->arg_size() >= 2) {
+            Value *d = B.CreateFSub(a(0), a(1));
+            if (!d->getType()->isVectorTy()) r = B.CreateFMul(d, d);
+            else {
+                FunctionCallee f = spv("fdot", t, {d->getType(), d->getType()}, {d->getType()});
+                r = B.CreateCall(f, {d, d});
             }
         } else if (op == "normalize") {
             Value *x = a(0);
@@ -874,7 +1044,7 @@ struct Translator {
             Value *factorV = vt ? B.CreateVectorSplat(vt->getNumElements(), factorS) : factorS;
             Value *res = B.CreateFSub(B.CreateFMul(etaV, I), B.CreateFMul(factorV, N));
             r = B.CreateSelect(B.CreateFCmpOLT(k, zero), ConstantFP::get(t, 0.0), res);
-        } else if (op == "isnan" || op == "isinf" || op == "isfinite" || op == "signbit") {
+        } else if (op == "isnan" || op == "isinf" || op == "isfinite" || op == "signbit" || op == "isnormal") {
             Value *x = a(0);
             unsigned bits = x->getType()->getScalarSizeInBits();
             if (op == "isnan") {
@@ -892,6 +1062,11 @@ struct Translator {
                     cond = B.CreateICmpNE(B.CreateAnd(xi, ConstantInt::get(it, sgnMask)), ConstantInt::get(it, 0));
                 } else if (op == "isinf") {
                     cond = B.CreateICmpEQ(B.CreateAnd(xi, ConstantInt::get(it, absMask)), ConstantInt::get(it, expMask));
+                } else if (op == "isnormal") {
+                    uint64_t expLsb = bits == 32 ? 0x00800000u : 0x0400u;
+                    Value *exp = B.CreateAnd(xi, ConstantInt::get(it, expMask));
+                    cond = B.CreateICmpULT(B.CreateSub(exp, ConstantInt::get(it, expLsb)),
+                                           ConstantInt::get(it, expMask - expLsb));
                 } else {
                     cond = B.CreateICmpNE(B.CreateAnd(xi, ConstantInt::get(it, expMask)), ConstantInt::get(it, expMask));
                 }
@@ -899,6 +1074,9 @@ struct Translator {
             } else {
                 return false;
             }
+        } else if ((op == "isordered" || op == "isunordered") && call->arg_size() >= 2) {
+            Value *cond = op == "isordered" ? B.CreateFCmpORD(a(0), a(1)) : B.CreateFCmpUNO(a(0), a(1));
+            r = t == cond->getType() ? cond : B.CreateZExt(cond, t);
         } else if (op == "fwidth" || op == "dfdx" || op == "dfdy") {
             StringRef s = op == "fwidth" ? "fwidth" : op == "dfdx" ? "ddx" : "ddy";
             Value *x = a(0), *wide = x;
