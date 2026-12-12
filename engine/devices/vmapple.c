@@ -51,7 +51,7 @@ static void pvpanic_write(void *opaque, uint64_t off, uint64_t v, unsigned size)
                 else if (c == 0 && k && out[k - 1] != '\n') out[k++] = '\n';
             }
             out[k] = 0;
-            fprintf(stderr, "trilithvm: panic text at PA %llx:\n%s\n", (unsigned long long)(VMAPPLE_MEM + (uint64_t)(p - b->ram)), out);
+            fprintf(stderr, "trilithvm: panic text at PA %llx:\n%s\n", (unsigned long long)(b->ram_base + (uint64_t)(p - b->ram)), out);
             break;
         }
         p += sizeof key - 1;
@@ -134,8 +134,8 @@ static void avp_regs_create(HvVmapple *b, uint64_t ram_size) {
     avp_put(ctrr, 0x04, 1, 4);
     avp_put(ctrr, 0x0c, 14, 4);
     avp_put(ctrr, 0x10, 14, 4);
-    avp_put(ctrr, 0x20, VMAPPLE_MEM, 8);
-    avp_put(ctrr, 0x28, VMAPPLE_MEM + ram_size, 8);
+    avp_put(ctrr, 0x20, b->ram_base, 8);
+    avp_put(ctrr, 0x28, b->ram_base + ram_size, 8);
     avp_put(ctrr, 0x50, 7, 8);
     avp_put(ctrr, 0x70, 7, 8);
     hv_machine_add_mmio(m, VMAPPLE_CTRR, sizeof ctrr->regs, ctrr, avp_regs_read, avp_regs_write, "avp-ctrr");
@@ -247,9 +247,11 @@ static uint64_t tick(HvMachine *m, HvCpu *cpu) {
 }
 
 int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size, HvDisk *root, HvDisk *aux,
-                      const HvCfgParams *cfg, const uint8_t mac[6]) {
+                      const HvCfgParams *cfg, const uint8_t mac[6], int ambrosia) {
     memset(b, 0, sizeof *b);
     b->ram_fd = -1;
+    b->ambrosia = ambrosia;
+    b->ram_base = ambrosia ? VMAPPLE_MEM_AMBROSIA : VMAPPLE_MEM;
     b->m = m;
     b->cpu = cpu;
     b->ncpus = cfg->nr_cpus ? (int)cfg->nr_cpus : 1;
@@ -303,7 +305,7 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     if (b->rom == MAP_FAILED) return -1;
     /* Map the firmware image as RAM. */
     hv_machine_add_ram(m, VMAPPLE_FIRMWARE, ROM_SIZE, b->rom, 0);
-    hv_machine_add_ram(m, VMAPPLE_MEM, ram_size, b->ram, 0);
+    hv_machine_add_ram(m, b->ram_base, ram_size, b->ram, 0);
 
     b->gic = hv_gicv3_create(m, VMAPPLE_GIC_DIST, VMAPPLE_GIC_REDIST);
     hv_machine_add_mmio(m, VMAPPLE_GIC_MSI, 0x10000, b, gic_msi_read, gic_msi_write, "gic-msi");
@@ -319,7 +321,8 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     HvCfgParams p = *cfg;
     p.ram_size = ram_size;
     b->cfg = hv_cfg_create(m, VMAPPLE_CONFIG, &p);
-    b->pcie = hv_pcie_create(m, b->gic, VMAPPLE_PCIE_ECAM, 0x10000000, VMAPPLE_PCIE_MMIO, 0x1fff0000,
+    b->pcie = hv_pcie_create(m, b->gic, VMAPPLE_PCIE_ECAM, 0x10000000, VMAPPLE_PCIE_MMIO,
+                             ambrosia ? VMAPPLE_PCIE_MMIO_AMBROSIA : VMAPPLE_PCIE_MMIO_SIZE,
                              32 + VMAPPLE_IRQ_PCIE);
     /* Attach PCIe devices in standard order: aux, root, then the NIC. */
     if (aux) b->aux_blk = hv_virtio_blk_create(m, b->pcie, aux, HV_VBLK_AUX);
@@ -334,7 +337,7 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     if (!getenv("HV_NO_SOUND")) b->snd = hv_virtio_snd_create(m, b->pcie);
     if ((aux && !b->aux_blk) || (root && !b->root_blk)) return -1;
     if (getenv("HV_BALLOON")) {
-        b->balloon = hv_virtio_balloon_create(m, b->pcie, b->ram, VMAPPLE_MEM, ram_size, b->ram_fd);
+        b->balloon = hv_virtio_balloon_create(m, b->pcie, b->ram, b->ram_base, ram_size, b->ram_fd);
         hv_virtio_balloon_set_target(b->balloon, (uint64_t)atoll(getenv("HV_BALLOON")) << 20);
     }
     /* Installer boots (the ROM goes to DFU) get the USB device port, as VZ gives it. */

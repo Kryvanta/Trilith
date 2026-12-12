@@ -306,7 +306,10 @@ static jstring boot_or_resume_jni(JNIEnv *env, jstring jdir, jint ram_mb, jint c
     const char *dir = jdir ? (*env)->GetStringUTFChars(env, jdir, NULL) : NULL;
     if (!dir) return (*env)->NewStringUTF(env, "Missing Mac folder path.");
     char rom[1024], disk[1024], aux[1024], ecid_path[1024], err[256] = "";
-    snprintf(rom, sizeof rom, "%s/AVPBooter.vmapple2.bin", dir);
+    /* experiment: an Ambrosia.bin beside the disk boots through Ambrosia instead of AVPBooter (vm.c picks its layout).
+       Not for a resume: a snapshot holds the layout it was saved with. */
+    snprintf(rom, sizeof rom, "%s/Ambrosia.bin", dir);
+    if (jsnap || access(rom, F_OK) != 0) snprintf(rom, sizeof rom, "%s/AVPBooter.vmapple2.bin", dir);
     snprintf(disk, sizeof disk, "%s/disk.img", dir);
     snprintf(aux, sizeof aux, "%s/aux.img", dir);
     snprintf(ecid_path, sizeof ecid_path, "%s/disk.img.ecid", dir);

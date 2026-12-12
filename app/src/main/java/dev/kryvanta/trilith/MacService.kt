@@ -14,7 +14,9 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Process
+import android.util.Log
 import dev.kryvanta.trilith.privilege.TrilithPrivilegeManager
+import java.io.File
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
@@ -50,6 +52,7 @@ class MacService : Service() {
                 val cur = TrilithCore.state()
                 if (cur != 0 && cur != 2) return@execute
                 MacConfig.syncBundledShaders(appCtx)
+                syncAmbrosia(appCtx, File(dir))
                 AppUpdates.recordVmMemory(appCtx, "Mac boot", ramMb, cpus)
                 val err = if (!snapPath.isNullOrEmpty() && !snapIdent.isNullOrEmpty()) {
                     TrilithCore.resumeSnapshot(dir, ramMb, cpus, displayW, displayH, snapPath, snapIdent)
@@ -61,6 +64,22 @@ class MacService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    /**
+     * Experiment: Ambrosia.bin (and its Ambrosia.cpio bundle) in the app's shared folder (adb push) boot the Mac
+     * through Ambrosia instead of AVPBooter (trilith_jni.c, engine/host/vm.c). They are copied beside the disk
+     * at each boot, and removed from there once gone from the shared folder, so deleting them turns it off.
+     */
+    private fun syncAmbrosia(ctx: Context, macDir: File) {
+        val shared = ctx.getExternalFilesDir(null) ?: return
+        for (name in listOf("Ambrosia.bin", "Ambrosia.cpio")) {
+            val src = File(shared, name)
+            val dst = File(macDir, name)
+            if (src.isFile) runCatching { src.copyTo(dst, overwrite = true) }
+                .onFailure { Log.w("MacService", "Cannot copy $name: ${it.message}") }
+            else if (dst.exists()) dst.delete()
+        }
     }
 
     override fun onTrimMemory(level: Int) {

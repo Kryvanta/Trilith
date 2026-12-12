@@ -66,13 +66,13 @@ HvVmapple *hv_vm_board(void) { return &board; }
 HvCpu *hv_vm_cpu(int index) { return index >= 0 && index < ncpus ? &cpus[index] : NULL; }
 int hv_vm_ncpus(void) { return ncpus; }
 
-static int boot_video(const uint64_t *q, const uint8_t *ram, uint64_t size, HvBootDisplay *d) {
+static int boot_video(const uint64_t *q, const uint8_t *ram, uint64_t ram_base, uint64_t size, HvBootDisplay *d) {
     uint64_t base = q[5], row = q[7], w = q[8], h = q[9], depth = q[10];
     if (q[1] >> 40 != 0xfffffe || w < 320 || w > 8192 || h < 200 || h > 8192 ||
         row < w * 4 || row > UINT32_MAX || (depth & 0xff) != 32 ||
-        base < VMAPPLE_MEM || base - VMAPPLE_MEM >= size ||
-        row > (size - (base - VMAPPLE_MEM)) / h) return -1;
-    *d = (HvBootDisplay){.pixels = ram + (base - VMAPPLE_MEM), .width = (uint32_t)w,
+        base < ram_base || base - ram_base >= size ||
+        row > (size - (base - ram_base)) / h) return -1;
+    *d = (HvBootDisplay){.pixels = ram + (base - ram_base), .width = (uint32_t)w,
                          .height = (uint32_t)h, .stride = (uint32_t)row, .guest_memory = 1};
     return 0;
 }
@@ -110,15 +110,15 @@ int hv_vm_boot_display(HvBootDisplay *d) {
                 const uint64_t *q = (const uint64_t *)(ram + off);
                 const uint16_t *h = (const uint16_t *)(ram + off);
                 if (h[0] < 2 || h[0] > 3 || h[1] < 1 || h[1] > 3) continue; /* boot_args: revision, version */
-                if (q[1] >> 40 != 0xfffffe || q[2] < VMAPPLE_MEM || q[2] >= VMAPPLE_MEM + size || q[3] == 0 || q[3] > size) continue;
-                if (boot_video(q, ram, size, d) != 0) continue;
+                if (q[1] >> 40 != 0xfffffe || q[2] < board.ram_base || q[2] >= board.ram_base + size || q[3] == 0 || q[3] > size) continue;
+                if (boot_video(q, ram, board.ram_base, size, d) != 0) continue;
                 boot_args_offset = off;
                 return 0;
             }
         }
         if (!boot_args_offset) return -1;
         const uint64_t *q = (const uint64_t *)(ram + boot_args_offset);
-        if (boot_video(q, ram, size, d) == 0) return 0;
+        if (boot_video(q, ram, board.ram_base, size, d) == 0) return 0;
     }
     return -1;
 }
@@ -341,6 +341,50 @@ uint64_t hv_vm_gpu_frames(void) {
     return pvg ? hv_pvg_lite_gpu_frames(pvg) : 0;
 }
 
+/* Whether the ROM file is Ambrosia's image rather than AVPBooter.
+   shortcut: matches the "ambrosia: " prefix of its log strings (the image has no header);
+   replace with an explicit setting once the app offers the choice. */
+static int rom_is_ambrosia(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    static const char mark[] = "ambrosia: ";
+    char buf[65536 + sizeof mark];
+    size_t keep = 0, n;
+    int found = 0;
+    while (!found && (n = fread(buf + keep, 1, sizeof buf - keep, f)) > 0) {
+        n += keep;
+        found = memmem(buf, n, mark, sizeof mark - 1) != NULL;
+        keep = n < sizeof mark - 1 ? n : sizeof mark - 1;
+        memmove(buf, buf + n - keep, keep);
+    }
+    fclose(f);
+    return found;
+}
+
+/* Ambrosia's configuration bundle (a newc cpio: config.plist first), if there is one beside the ROM with the
+   extension .cpio: copied 512 MiB into RAM, where QEMU's loader puts it and Ambrosia looks. 0 also when absent. */
+static int load_ambrosia_bundle(const char *rom) {
+    char path[1024];
+    const char *dot = strrchr(rom, '.');
+    size_t stem = dot && !strchr(dot, '/') ? (size_t)(dot - rom) : strlen(rom);
+    if (snprintf(path, sizeof path, "%.*s.cpio", (int)stem, rom) >= (int)sizeof path) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    const uint64_t at = 0x20000000, room = 0x20000000; /* up to Ambrosia's heap */
+    int r = -1;
+    if (board.ram_size > at) {
+        uint64_t cap = board.ram_size - at < room ? board.ram_size - at : room;
+        size_t n = fread(board.ram + at, 1, cap, f);
+        if (n > 0 && fgetc(f) == EOF) {
+            fprintf(stderr, "trilithvm: Ambrosia's bundle %s (%zu bytes) at PA %llx\n", path, n,
+                    (unsigned long long)(board.ram_base + at));
+            r = 0;
+        }
+    }
+    fclose(f);
+    return r;
+}
+
 int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
     if (machine_created) return fail(err, errlen, "The previous machine has not been released.");
     if (primary_started) {
@@ -378,11 +422,17 @@ int hv_vm_create(const HvVmConfig *c, char *err, size_t errlen) {
         cfg.run_installer1 = a, cfg.run_installer2 = b2;
     }
     static const uint8_t mac[6] = {0x02, 0x48, 0x56, 0x4d, 0x00, 0x01};
-    if (hv_vmapple_create(&board, &m, cpus, (c->ram_mb ? c->ram_mb : 2048) << 20, &disk, &aux, &cfg, mac) != 0)
+    int ambrosia = !c->installer && rom_is_ambrosia(c->rom);
+    if (ambrosia) fprintf(stderr, "trilithvm: the ROM is Ambrosia: RAM at 4 GiB, no iBoot\n");
+    if (hv_vmapple_create(&board, &m, cpus, (c->ram_mb ? c->ram_mb : 2048) << 20, &disk, &aux, &cfg, mac, ambrosia) != 0)
         return fail(err, errlen, "Cannot build the machine (not enough memory for the guest's RAM?).");
     if (hv_vmapple_load_rom(&board, c->rom) != 0) return fail(err, errlen, "Cannot read the ROM (AVPBooter.vmapple2.bin).");
+    if (ambrosia && load_ambrosia_bundle(c->rom) != 0)
+        return fail(err, errlen, "Cannot load Ambrosia's bundle (Ambrosia.cpio): over 512 MiB, or RAM too small.");
     hv_vmapple_reset_cpu(&board);
-    dt_fixup_on = !c->installer && hv_dt_fixup_start(board.ram, board.ram_size, VMAPPLE_MEM, c->product_name, c->model_id);
+    /* Ambrosia writes the device tree itself; the fixup follows iBoot's. */
+    dt_fixup_on = !c->installer && !ambrosia &&
+                  hv_dt_fixup_start(board.ram, board.ram_size, board.ram_base, c->product_name, c->model_id);
     if (dt_fixup_on) hv_dt_fixup_run();
     if (board.net && !c->no_net) {
         if (hv_net_attach(&m, board.net) != 0) fprintf(stderr, "trilithvm: user-mode network unavailable\n");

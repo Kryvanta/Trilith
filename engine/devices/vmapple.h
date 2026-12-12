@@ -41,6 +41,11 @@
 #define VMAPPLE_PCIE_ECAM  0x40000000ull
 #define VMAPPLE_PCIE_MMIO  0x50000000ull
 #define VMAPPLE_MEM        0x70000000ull
+/* Ambrosia's layout (its docs/machine.md): RAM at 4 GiB, so the PCIe window can run up to it and hold a
+   1 GiB BAR. AVPBooter keeps its stack at 0x70053ff0 and does not boot on it. */
+#define VMAPPLE_MEM_AMBROSIA       0x100000000ull
+#define VMAPPLE_PCIE_MMIO_SIZE     0x1fff0000ull
+#define VMAPPLE_PCIE_MMIO_AMBROSIA (VMAPPLE_MEM_AMBROSIA - VMAPPLE_PCIE_MMIO)
 
 /* SPI numbers; the INTID is 32 more. */
 #define VMAPPLE_IRQ_UART 1
@@ -72,7 +77,8 @@ typedef struct HvVmapple {
     HvXhci *usb;             /* USB controller with the keyboard macOS actually uses */
     HvVirtioUsb *vusb;       /* the USB device port an installer talks to (installer boots only) */
     uint8_t *cfg, *rom, *ram;
-    uint64_t ram_size;
+    uint64_t ram_base, ram_size; /* ram_base: VMAPPLE_MEM, or VMAPPLE_MEM_AMBROSIA when ambrosia */
+    int ambrosia;            /* booted by Ambrosia (no AVPBooter or iBoot): its layout */
     int ram_fd;              /* the file under guest RAM, kept open for the balloon's holes, or -1 */
     uint64_t panic_events;   /* last pvpanic event the guest reported */
     void *ctrr, *sealed;
@@ -82,9 +88,9 @@ typedef struct HvVmapple {
 } HvVmapple;
 
 /* Builds the machine around m and cfg->nr_cpus CPUs (cpus is an array of them). Disks may be NULL (no device then).
-   Guest RAM is reserved, not committed: pages are only used once touched. */
+   Guest RAM is reserved, not committed: pages are only used once touched. ambrosia picks Ambrosia's layout. */
 int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpus, uint64_t ram_size, HvDisk *root, HvDisk *aux,
-                      const HvCfgParams *cfg, const uint8_t mac[6]);
+                      const HvCfgParams *cfg, const uint8_t mac[6], int ambrosia);
 /* Copies a boot ROM image into the firmware region. */
 int hv_vmapple_load_rom(HvVmapple *b, const char *path);
 /* CPU reset: EL1, MMU off, interrupts masked, at the start of the ROM. */
