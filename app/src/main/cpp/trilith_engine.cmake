@@ -16,7 +16,7 @@ file(GLOB ENGINE_CORE ${ENGINE}/core/*.c)
 set(ENGINE_DEVICES
   ${ENGINE}/devices/aes.c ${ENGINE}/devices/bdif.c ${ENGINE}/devices/cfg.c ${ENGINE}/devices/gicv3.c
   ${ENGINE}/devices/metallib.c ${ENGINE}/devices/pcie.c ${ENGINE}/devices/pl011.c ${ENGINE}/devices/pl031.c
-  ${ENGINE}/devices/pl061.c ${ENGINE}/devices/pvg_lite.c ${ENGINE}/devices/timer.c ${ENGINE}/devices/virtio.c
+  ${ENGINE}/devices/pl061.c ${ENGINE}/devices/pvg_lite.c ${ENGINE}/devices/reims_gfx.c ${ENGINE}/devices/timer.c ${ENGINE}/devices/virtio.c
   ${ENGINE}/devices/virtio_balloon.c ${ENGINE}/devices/virtio_blk.c ${ENGINE}/devices/virtio_input.c
   ${ENGINE}/devices/virtio_net.c ${ENGINE}/devices/virtio_snd.c ${ENGINE}/devices/virtio_usb.c
   ${ENGINE}/devices/vmapple.c ${ENGINE}/devices/xhci.c)

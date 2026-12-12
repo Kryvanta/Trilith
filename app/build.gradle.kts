@@ -56,6 +56,13 @@ android {
         aidl = true
         buildConfig = true
     }
+    // experiment: -PreimsLibs=<dir> packs reims-vgpu's Android libraries (<dir>/arm64-v8a: the library, its compile
+    // helper, Turnip, iDroid's Vulkan shim and its hooks) and extracts native libraries to files, which the shim's
+    // driver loading and the helper's exec need (reims_setup in trilith_jni.c).
+    (project.findProperty("reimsLibs") as String?)?.let { dir ->
+        sourceSets["main"].jniLibs.srcDir(dir)
+        packaging.jniLibs.useLegacyPackaging = true
+    }
 }
 
 kotlin {

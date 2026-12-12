@@ -1,6 +1,7 @@
 /* Modified for Trilith on 2026-11-26: names changed. */
 #include "vm.h"
 #include "pvg_lite.h"
+#include "reims_gfx.h"
 
 #include <TargetConditionals.h>
 #include <CoreFoundation/CoreFoundation.h>
@@ -84,6 +85,13 @@ int hv_vm_boot_display(HvBootDisplay *d) {
     /* What the guest's GPU has drawn, once it has drawn anything. */
     HvPvgLite *pvg = atomic_load_explicit(&display_pvg, memory_order_acquire);
     if (!pvg) return -1;
+    if (board.gfx) {
+        uint32_t fw, fh;
+        if (hv_reims_gfx_frame(board.gfx, &d->pixels, &fw, &fh, &d->generation) != 0) return -1;
+        d->width = fw, d->height = fh, d->stride = fw * 4;
+        d->guest_memory = 1; /* the next read may overwrite it while the caller copies: it checks its copy */
+        return 0;
+    }
     const uint8_t *frame;
     uint32_t fw, fh;
     if (hv_pvg_lite_frame(pvg, &frame, &fw, &fh, &d->generation) == 0) {

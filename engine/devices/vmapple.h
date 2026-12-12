@@ -69,6 +69,7 @@ typedef struct HvVmapple {
     HvBdif *bdif;
     HvAes *aes;
     struct HvPvgLite *pvg;   /* our own graphics device (the Mac replaces it with the framework) */
+    struct HvReimsGfx *gfx;  /* reims-vgpu's GPU, for Ambrosia's guests (TRILITH_REIMS_LIB), or NULL */
     HvVirtioBlk *aux_blk, *root_blk;
     HvVirtioNet *net;
     HvVirtioSnd *snd;

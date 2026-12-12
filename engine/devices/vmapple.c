@@ -1,6 +1,7 @@
 /* Modified for Trilith on 2026-11-26: names changed; guest RAM can come from a descriptor (HV_RAM_FD). */
 #include "vmapple.h"
 #include "pvg_lite.h"
+#include "reims_gfx.h"
 #include "sysreg.h"
 
 #include <errno.h>
@@ -324,6 +325,7 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     b->pcie = hv_pcie_create(m, b->gic, VMAPPLE_PCIE_ECAM, 0x10000000, VMAPPLE_PCIE_MMIO,
                              ambrosia ? VMAPPLE_PCIE_MMIO_AMBROSIA : VMAPPLE_PCIE_MMIO_SIZE,
                              32 + VMAPPLE_IRQ_PCIE);
+    b->pcie->msi_doorbell = VMAPPLE_GIC_MSI + 0x40; /* gic_msi_write's doorbell */
     /* Attach PCIe devices in standard order: aux, root, then the NIC. */
     if (aux) b->aux_blk = hv_virtio_blk_create(m, b->pcie, aux, HV_VBLK_AUX);
     if (root) b->root_blk = hv_virtio_blk_create(m, b->pcie, root, HV_VBLK_ROOT);
@@ -335,6 +337,14 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
     b->keyboard = hv_virtio_input_create(m, b->pcie, HV_VINPUT_KEYBOARD);
     if (!order) b->mouse = hv_virtio_input_create(m, b->pcie, HV_VINPUT_MOUSE);
     if (!getenv("HV_NO_SOUND")) b->snd = hv_virtio_snd_create(m, b->pcie);
+    /* Ambrosia's guests can drive reims-vgpu's GPU, whose kexts Ambrosia's bundle places: TRILITH_REIMS_LIB names its
+       host library. AVPBooter's keep the Mac's own graphics (pvg). */
+    const char *reims = getenv("TRILITH_REIMS_LIB");
+    if (ambrosia && reims && *reims) {
+        uint32_t w, h;
+        hv_pvg_lite_get_mode(&w, &h);
+        b->gfx = hv_reims_gfx_create(m, b->pcie, reims, (uint16_t)w, (uint16_t)h);
+    }
     if ((aux && !b->aux_blk) || (root && !b->root_blk)) return -1;
     if (getenv("HV_BALLOON")) {
         b->balloon = hv_virtio_balloon_create(m, b->pcie, b->ram, b->ram_base, ram_size, b->ram_fd);
@@ -378,6 +388,7 @@ void hv_vmapple_destroy(HvVmapple *b) {
     hv_virtio_blk_destroy(b->root_blk);
     hv_virtio_blk_destroy(b->aux_blk);
     hv_pvg_lite_destroy(b->pvg);
+    hv_reims_gfx_free(b->gfx);
     if (b->vusb) {
         hv_vusb_set_online(b->vusb, 0);
         pthread_mutex_destroy(&b->vusb->mu);

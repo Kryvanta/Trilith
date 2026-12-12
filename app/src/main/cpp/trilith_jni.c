@@ -2,6 +2,7 @@
  * Copyright (C) 2026 the Trilith contributors.
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#include <dlfcn.h>
 #include <jni.h>
 #include <sys/syscall.h>
 #include <linux/memfd.h>
@@ -279,6 +280,35 @@ static int prewarm_jit_for_ram(int ram_mb) {
     return trilith_ios_jit_prewarm(512u << 20) ? 1 : 0;
 }
 
+/* experiment: with Ambrosia, reims-vgpu's GPU where the APK carries its libraries (packaged with -PreimsLibs):
+   Turnip through iDroid's Vulkan shim, the library and its compile helper. vmapple.c attaches the device when
+   TRILITH_REIMS_LIB names the library. */
+static void reims_setup(const char *mac_dir, int ambrosia) {
+    unsetenv("TRILITH_REIMS_LIB");
+    Dl_info info;
+    if (!ambrosia || !dladdr((void *)reims_setup, &info) || !info.dli_fname) return;
+    char libdir[1024], path[1100], shim[1100], helper[1100], home[1100];
+    snprintf(libdir, sizeof libdir, "%s", info.dli_fname);
+    char *slash = strrchr(libdir, '/');
+    if (!slash) return;
+    *slash = 0;
+    snprintf(path, sizeof path, "%s/libreims_vgpu.so", libdir);
+    if (access(path, R_OK) != 0) return; /* not packaged, or not extracted to files */
+    char libdir_slash[1100]; /* the shim appends file names to its directories as they are */
+    snprintf(libdir_slash, sizeof libdir_slash, "%s/", libdir);
+    setenv("IDROID_VULKAN_DRIVER_DIR", libdir_slash, 1);
+    setenv("IDROID_VULKAN_DRIVER_NAME", "libvulkan_freedreno.so", 1);
+    setenv("IDROID_VULKAN_HOOK_DIR", libdir_slash, 1);
+    /* The shim's soname is libvulkan.so.1, the name the library opens first: once loaded, that name finds it. */
+    snprintf(shim, sizeof shim, "%s/libidroid_vulkan.so", libdir);
+    if (!dlopen(shim, RTLD_NOW | RTLD_GLOBAL)) fprintf(stderr, "trilith: reims: %s\n", dlerror());
+    snprintf(helper, sizeof helper, "%s/libreims_vgpu_compile.so", libdir);
+    setenv("REIMS_VGPU_HELPER", helper, 1);
+    snprintf(home, sizeof home, "%s/../../reims-home", mac_dir); /* where the library keeps its shader cache */
+    setenv("HOME", home, 1);
+    setenv("TRILITH_REIMS_LIB", path, 1);
+}
+
 /* Boots (or resumes from snapshot) the Mac in folder dir (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid).
    Returns null when it runs, else why not. */
 static jstring boot_or_resume_jni(JNIEnv *env, jstring jdir, jint ram_mb, jint cpus,
@@ -310,6 +340,7 @@ static jstring boot_or_resume_jni(JNIEnv *env, jstring jdir, jint ram_mb, jint c
        Not for a resume: a snapshot holds the layout it was saved with. */
     snprintf(rom, sizeof rom, "%s/Ambrosia.bin", dir);
     if (jsnap || access(rom, F_OK) != 0) snprintf(rom, sizeof rom, "%s/AVPBooter.vmapple2.bin", dir);
+    reims_setup(dir, strstr(rom, "/Ambrosia.bin") != NULL);
     snprintf(disk, sizeof disk, "%s/disk.img", dir);
     snprintf(aux, sizeof aux, "%s/aux.img", dir);
     snprintf(ecid_path, sizeof ecid_path, "%s/disk.img.ecid", dir);
