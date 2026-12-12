@@ -156,6 +156,13 @@ int trilith_vm_save(const char *path, const char *ident, char *err, size_t errle
         snprintf(err, errlen, "The Mac is not paused.");
         return -1;
     }
+    /* shortcut: a resume always rebuilds AVPBooter's layout (RAM at 0x70000000), so an Ambrosia Mac (RAM at 4 GiB,
+       reims-vgpu state outside the snapshot) cannot be saved; record the layout in the snapshot to lift this. */
+    if (hv_vm_board()->ambrosia) {
+        pthread_rwlock_unlock(&api_lock);
+        snprintf(err, errlen, "A Mac started with the experimental GPU cannot be saved. Shut it down from macOS instead.");
+        return -1;
+    }
     int r = hv_snapshot_save(path, ident, err, errlen);
     pthread_rwlock_unlock(&api_lock);
     fprintf(stderr, "trilith: %s\n", r ? err : "the paused Mac is saved");
