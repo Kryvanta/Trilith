@@ -61,6 +61,7 @@ class MacPresentation(
 
                 override fun surfaceDestroyed(holder: SurfaceHolder) {
                     activeSurface = null
+                    runCatching { TrilithCore.releaseSurface() }
                     onSurfaceChanged()
                 }
             })

@@ -256,7 +256,8 @@ class MacConfig(private val context: Context, val dir: File) {
                                 FileOutputStream(dst).use { out -> input.copyTo(out) }
                             }
                         }
-                        File(spirvDir, "pipeline-cache.bin").delete()
+                        spirvDir.listFiles { f -> f.isFile && f.name.startsWith("pipeline-cache") && f.name.endsWith(".bin") }
+                            ?.forEach { it.delete() }
                         stampFile.writeText("$stamp\n")
                     }
                 }

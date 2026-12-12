@@ -79,6 +79,9 @@ object TrilithCore {
     /** Wake any thread blocked in [waitFrame] (called on pause, stop, or surface teardown). */
     @JvmStatic external fun wakeFrame()
 
+    /** Release any active Vulkan surface/swapchain before Android destroys the Surface. */
+    @JvmStatic external fun releaseSurface()
+
     /** Release cached GPU pools and shader caches when Android signals memory pressure. */
     @JvmStatic external fun trimMemory(aggressive: Boolean)
 }

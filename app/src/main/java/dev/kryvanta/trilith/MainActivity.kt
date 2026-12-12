@@ -21,6 +21,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -58,7 +59,7 @@ class MainActivity : Activity() {
     private enum class HubTab { MACHINES, GET_OS, CONFIG }
 
     private val ui = Handler(Looper.getMainLooper())
-    private val frameThread = HandlerThread("Trilith frames")
+    private val frameThread = HandlerThread("Trilith frames", Process.THREAD_PRIORITY_DISPLAY)
     private lateinit var frameHandler: Handler
     private val frameInFlight = AtomicBoolean(false)
     @Volatile private var frameGeneration = 0L
@@ -708,6 +709,7 @@ class MainActivity : Activity() {
                         frameGeneration = 0L
                     }
                     TrilithCore.wakeFrame()
+                    runCatching { TrilithCore.releaseSurface() }
                 }
             })
         }

@@ -630,6 +630,9 @@ JNIEXPORT jdouble JNICALL Java_dev_kryvanta_trilith_TrilithCore_installProgress(
 
 
 extern int hv_pvg_vulkan_present_rgba(uint8_t *dst, int dst_stride, int dst_w, int dst_h, uint64_t *generation, int *out_w, int *out_h);
+extern int hv_pvg_vulkan_present_swapchain(ANativeWindow *win, uint64_t *generation, int *out_w, int *out_h);
+extern int hv_pvg_vulkan_present_boot_bgra(ANativeWindow *win, const uint8_t *px, int w, int h, int stride);
+extern void hv_pvg_vulkan_release_surface(void);
 
 static void copy_bgra_to_rgba(const uint8_t *px, int w, int h, int src_stride, void *dst_bits, int dst_stride) {
 #ifdef __aarch64__
@@ -694,6 +697,21 @@ JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_presentSurface(JNI
     if (!jsurface) return 0;
     ANativeWindow *win = ANativeWindow_fromSurface(env, jsurface);
     if (!win) return 0;
+    int sw_w = 0, sw_h = 0;
+    uint64_t sw_gen = (uint64_t)previous_generation;
+    int sp = hv_pvg_vulkan_present_swapchain(win, &sw_gen, &sw_w, &sw_h);
+    if (sp == 1) {
+        ANativeWindow_release(win);
+        return 0;
+    }
+    if (sp == 0) {
+        if (jdims && (*env)->GetArrayLength(env, jdims) >= 2) {
+            jint dims[2] = {sw_w, sw_h};
+            (*env)->SetIntArrayRegion(env, jdims, 0, 2, dims);
+        }
+        ANativeWindow_release(win);
+        return (jlong)sw_gen;
+    }
     int vw = 0, vh = 0;
     uint64_t gen = (uint64_t)previous_generation;
     int pr = hv_pvg_vulkan_present_rgba(NULL, 0, 0, 0, &gen, &vw, &vh);
@@ -733,6 +751,21 @@ JNIEXPORT jlong JNICALL Java_dev_kryvanta_trilith_TrilithCore_presentSurface(JNI
         int result = trilith_vm_boot_display_since(&px, &w, &h, &stride, &bgen);
         pthread_mutex_unlock(&display_lock);
         if (result == 0 && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+            int bsp = hv_pvg_vulkan_present_boot_bgra(win, px, w, h, stride);
+            if (bsp == 1) {
+                trilith_vm_free_display(px);
+                ANativeWindow_release(win);
+                return 0;
+            }
+            if (bsp == 0) {
+                if (jdims && (*env)->GetArrayLength(env, jdims) >= 2) {
+                    jint dims[2] = {w, h};
+                    (*env)->SetIntArrayRegion(env, jdims, 0, 2, dims);
+                }
+                trilith_vm_free_display(px);
+                ANativeWindow_release(win);
+                return (jlong)bgen;
+            }
             int geom_ok = 1;
             if (ANativeWindow_getWidth(win) != w || ANativeWindow_getHeight(win) != h ||
                 ANativeWindow_getFormat(win) != WINDOW_FORMAT_RGBA_8888) {
@@ -769,6 +802,11 @@ JNIEXPORT jboolean JNICALL Java_dev_kryvanta_trilith_TrilithCore_waitFrame(JNIEn
 JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_wakeFrame(JNIEnv *env, jclass cls) {
     (void)env, (void)cls;
     hv_pvg_vulkan_wake_frame();
+}
+
+JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_releaseSurface(JNIEnv *env, jclass cls) {
+    (void)env, (void)cls;
+    hv_pvg_vulkan_release_surface();
 }
 
 JNIEXPORT void JNICALL Java_dev_kryvanta_trilith_TrilithCore_trimMemory(JNIEnv *env, jclass cls, jboolean aggressive) {
