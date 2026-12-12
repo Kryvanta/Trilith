@@ -62,6 +62,20 @@ int hv_disk_read(HvDisk *d, uint64_t off, void *buf, uint64_t len) {
 
 static int is_all_zero(const uint8_t *buf, size_t len) {
     size_t i = 0;
+    if (len >= sizeof(uint64_t)) {
+        uint64_t first;
+        memcpy(&first, buf, sizeof first);
+        if (first != 0) return 0;
+        i = sizeof(uint64_t);
+    }
+    for (; i + 4 * sizeof(uint64_t) <= len; i += 4 * sizeof(uint64_t)) {
+        uint64_t w0, w1, w2, w3;
+        memcpy(&w0, buf + i, sizeof w0);
+        memcpy(&w1, buf + i + sizeof(uint64_t), sizeof w1);
+        memcpy(&w2, buf + i + 2 * sizeof(uint64_t), sizeof w2);
+        memcpy(&w3, buf + i + 3 * sizeof(uint64_t), sizeof w3);
+        if ((w0 | w1 | w2 | w3) != 0) return 0;
+    }
     for (; i + sizeof(uint64_t) <= len; i += sizeof(uint64_t)) {
         uint64_t w;
         memcpy(&w, buf + i, sizeof w);
@@ -90,7 +104,7 @@ int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
                 len -= (uint64_t)count;
                 continue;
             }
-            if (errno == EOPNOTSUPP || errno == ENOSYS || errno == ENOTTY) {
+            if (errno == EOPNOTSUPP || errno == ENOSYS || errno == ENOTTY || errno == EINVAL) {
                 __atomic_store_n(&d->no_punch, 1, __ATOMIC_RELAXED);
             }
         }

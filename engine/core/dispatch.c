@@ -817,7 +817,7 @@ static void chain(HvMachine *m, uint64_t *slot, HvBlock *b) {
         uint32_t insn = *cond;
         if (hv_branch_retarget(&insn, b->code - cond)) {
             hv_jit_write(&m->jit, cond, &insn, 4);
-            hv_jit_finish(&m->jit, cond, 1);
+            hv_jit_finish_branch(&m->jit, cond);
         }
     }
     m->stats.chained++;
@@ -869,6 +869,9 @@ static void stop_the_world(HvCpu *cpu) {
             if (!busy) break;
             hv_cpu_process_requests(cpu); /* one of them may be waiting on a TLBI of ours */
             if (spins > 100) sched_yield();
+#ifdef __aarch64__
+            else __asm__ volatile("yield" ::: "memory");
+#endif
         }
         if (m->gen_checks) for (int i = 0; i < m->ncpus; i++) if (m->cpus[i] && m->cpus[i] != cpu && m->cpus[i]->pc_state->active) fprintf(stderr, "trilithvm: flush while cpu %d is active\n", i);
         pthread_mutex_lock(&m->tr_mu);
@@ -942,7 +945,7 @@ static int run_loop(HvCpu *cpu, int one) {
     hv_self = cpu;
     unpark(cpu);
     for (;;) {
-        if (__atomic_load_n(&m->flush_pending, __ATOMIC_SEQ_CST) || __atomic_load_n(&m->stw_active, __ATOMIC_SEQ_CST)) {
+        if (__atomic_load_n(&m->flush_pending, __ATOMIC_ACQUIRE) || __atomic_load_n(&m->stw_active, __ATOMIC_ACQUIRE)) {
             stop_the_world(cpu);
             pending_chain = NULL;
             prev_b = NULL;
@@ -1095,7 +1098,8 @@ static int run_loop(HvCpu *cpu, int one) {
         prev_pc = cpu->pc;
         prev_b = b;
         if (m->stats_interval) m->stats.why[why]++;
-        m->stats.recent[m->stats.nrecent++ & 15] = cpu->pc | cpu->el;
+        if (__builtin_expect(m->log || m->gen_checks, 0))
+            m->stats.recent[m->stats.nrecent++ & 15] = cpu->pc | cpu->el;
         if (why == 5 && m->stats_interval) {
             int kind = 6;
             /* A plain walk: fetching could raise an abort in the guest. */

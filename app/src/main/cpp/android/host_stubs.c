@@ -6,8 +6,12 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include <aaudio/AAudio.h>
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -90,7 +94,8 @@ static void init_aaudio_syms(void) {
 static pthread_mutex_t g_audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static AAudioStream *g_stream;
 static HvVirtioSnd *g_snd;
-static unsigned g_channels, g_format, g_rate;
+static _Atomic unsigned g_channels, g_format;
+static unsigned g_rate;
 static int g_running;
 
 static int open_and_start_locked(HvVirtioSnd *d, unsigned channels, unsigned format, unsigned rate_hz);
@@ -99,8 +104,9 @@ static aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *stream, void *
     (void)stream;
     HvVirtioSnd *d = (HvVirtioSnd *)userData;
     if (!d || numFrames <= 0 || !audioData) return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    unsigned ch = g_channels ? g_channels : 2;
-    unsigned fmt = g_format;
+    unsigned ch = atomic_load_explicit(&g_channels, memory_order_acquire);
+    if (!ch) ch = 2;
+    unsigned fmt = atomic_load_explicit(&g_format, memory_order_acquire);
     if (fmt == HV_VSND_FMT_S16) {
         hv_virtio_snd_pull(d, audioData, (uint32_t)numFrames * ch * 2u);
     } else if (fmt == HV_VSND_FMT_FLOAT) {
@@ -112,7 +118,14 @@ static aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *stream, void *
         size_t samples = (size_t)numFrames * ch;
         hv_virtio_snd_pull(d, s32, (uint32_t)(samples * 4u));
         const float scale = 1.0f / 2147483648.0f;
-        for (size_t i = 0; i < samples; i++) f32[i] = (float)s32[i] * scale;
+        size_t i = 0;
+#ifdef __aarch64__
+        for (; i + 4 <= samples; i += 4) {
+            int32x4_t vi = vld1q_s32(s32 + i);
+            vst1q_f32(f32 + i, vcvtq_n_f32_s32(vi, 31));
+        }
+#endif
+        for (; i < samples; i++) f32[i] = (float)s32[i] * scale;
     } else {
         memset(audioData, 0, (size_t)numFrames * ch * 4u);
     }
@@ -126,8 +139,10 @@ static void *reopen_audio_thread(void *arg) {
         g_aa.closeStream(g_stream);
         g_stream = NULL;
     }
-    if (g_snd && g_running && g_channels && g_rate) {
-        open_and_start_locked(g_snd, g_channels, g_format, g_rate);
+    unsigned ch = atomic_load_explicit(&g_channels, memory_order_relaxed);
+    unsigned fmt = atomic_load_explicit(&g_format, memory_order_relaxed);
+    if (g_snd && g_running && ch && g_rate) {
+        open_and_start_locked(g_snd, ch, fmt, g_rate);
     }
     pthread_mutex_unlock(&g_audio_lock);
     return NULL;
@@ -165,8 +180,8 @@ static int open_and_start_locked(HvVirtioSnd *d, unsigned channels, unsigned for
     }
     int32_t burst = g_aa.getFramesPerBurst(s);
     if (burst > 0) g_aa.setBufferSizeInFrames(s, burst * 4);
-    g_channels = channels;
-    g_format = format;
+    atomic_store_explicit(&g_channels, channels, memory_order_release);
+    atomic_store_explicit(&g_format, format, memory_order_release);
     g_rate = rate_hz;
     if (g_aa.requestStart(s) != AAUDIO_OK) {
         g_aa.closeStream(s);
@@ -184,7 +199,9 @@ static int android_audio_start(void *opaque, unsigned channels, unsigned format,
     HvVirtioSnd *d = (HvVirtioSnd *)opaque;
     pthread_mutex_lock(&g_audio_lock);
     g_snd = d;
-    if (g_stream && (channels != g_channels || format != g_format || rate_hz != g_rate)) {
+    unsigned cur_ch = atomic_load_explicit(&g_channels, memory_order_relaxed);
+    unsigned cur_fmt = atomic_load_explicit(&g_format, memory_order_relaxed);
+    if (g_stream && (channels != cur_ch || format != cur_fmt || rate_hz != g_rate)) {
         g_aa.requestStop(g_stream);
         g_aa.closeStream(g_stream);
         g_stream = NULL;
@@ -226,6 +243,8 @@ void hv_audio_detach(void) {
         g_aa.closeStream(g_stream);
         g_stream = NULL;
     }
-    g_channels = g_format = g_rate = 0;
+    atomic_store_explicit(&g_channels, 0, memory_order_release);
+    atomic_store_explicit(&g_format, 0, memory_order_release);
+    g_rate = 0;
     pthread_mutex_unlock(&g_audio_lock);
 }

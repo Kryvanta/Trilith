@@ -17,9 +17,11 @@ internal fun hasZipDirectory(file: File): Boolean = runCatching {
     ZipFile(file).use { it.size() > 0 }
 }.getOrDefault(false)
 
+private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
 internal fun sha256(file: File): String {
     val digest = MessageDigest.getInstance("SHA-256")
-    file.inputStream().buffered().use { input ->
+    file.inputStream().buffered(256 * 1024).use { input ->
         val buffer = ByteArray(256 * 1024)
         while (true) {
             val count = input.read(buffer)
@@ -27,7 +29,14 @@ internal fun sha256(file: File): String {
             digest.update(buffer, 0, count)
         }
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    val hash = digest.digest()
+    val chars = CharArray(hash.size * 2)
+    for (i in hash.indices) {
+        val v = hash[i].toInt() and 0xFF
+        chars[i * 2] = HEX_CHARS[v ushr 4]
+        chars[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+    }
+    return String(chars)
 }
 
 internal fun imageMatchesReceipt(image: File, receipt: File, checkDigest: Boolean): Boolean = runCatching {
@@ -485,24 +494,42 @@ private fun downloadIpswWithResume(
                 if (validator != null && !validator.contains('\n')) validatorFile.writeText("$total\n$validator")
             }
 
+            lastTickBytes = have
+            var lastNotifyMs = lastTickMs
             RandomAccessFile(part, "rw").use { raf ->
                 raf.seek(have)
                 conn.inputStream.use { input ->
-                    while (!isCancelled()) {
-                        val n = input.read(buf)
-                        if (n <= 0) break
-                        raf.write(buf, 0, n)
-                        have += n
-                        onReceivedBytes(have)
-                        val now = System.currentTimeMillis()
-                        val dt = now - lastTickMs
-                        if (dt >= 500L) {
-                            onSpeed(((have - lastTickBytes) * 1000L) / dt)
-                            lastTickMs = now
-                            lastTickBytes = have
-                            onStatus("Downloading $releaseName...")
+                    var buffered = 0
+                    try {
+                        while (!isCancelled()) {
+                            val n = input.read(buf, buffered, buf.size - buffered)
+                            if (n <= 0) break
+                            buffered += n
+                            have += n
+                            if (buffered == buf.size) {
+                                raf.write(buf, 0, buffered)
+                                buffered = 0
+                            }
+                            val now = System.currentTimeMillis()
+                            if (now - lastNotifyMs >= 80L) {
+                                onReceivedBytes(have)
+                                lastNotifyMs = now
+                            }
+                            val dt = now - lastTickMs
+                            if (dt >= 500L) {
+                                onSpeed(((have - lastTickBytes) * 1000L) / dt)
+                                lastTickMs = now
+                                lastTickBytes = have
+                                onStatus("Downloading $releaseName...")
+                            }
+                        }
+                    } finally {
+                        if (buffered > 0) {
+                            raf.write(buf, 0, buffered)
+                            buffered = 0
                         }
                     }
+                    onReceivedBytes(have)
                 }
             }
             if (isCancelled()) return

@@ -807,13 +807,19 @@ int hv_tlbi_drop_remote_range(HvCpu *target, uint64_t va, uint64_t npages, int a
 }
 
 const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *avail) {
-    if (va & 3) {
+    if (__builtin_expect((va & 3) != 0, 0)) {
         hv_raise_sync(cpu, HV_EC_PC_ALIGN, 0, va, va);
         return NULL;
     }
     HvTlbEntry *t = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), hv_tlb_table(cpu, cpu->el));
-    if (t->exec_tag == hv_exec_key(va & ~PAGE_MASK, t->addend)) {
+    if (__builtin_expect(t->exec_tag == hv_exec_key(va & ~PAGE_MASK, t->addend), 1)) {
         uint8_t *host = (uint8_t *)(uintptr_t)(va + t->addend);
+        HvRam *main_ram = cpu->m->main_ram;
+        if (__builtin_expect(main_ram != NULL && (uint64_t)(host - main_ram->host) < main_ram->size, 1)) {
+            *pa = main_ram->pa + (uint64_t)(host - main_ram->host);
+            *avail = (uint32_t)(((1ull << HV_TLB_PAGE_BITS) - (va & PAGE_MASK)) / 4);
+            return (const uint32_t *)host;
+        }
         for (int i = 0; i < cpu->m->nram; i++) {
             HvRam *r = &cpu->m->ram[i];
             if ((uint64_t)(host - r->host) < r->size) {
@@ -824,12 +830,12 @@ const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *av
         }
     }
     HvWalk w;
-    cpu->m->stats.fetch_walks++;
+    if (__builtin_expect(cpu->m->stats_interval != 0, 0)) cpu->m->stats.fetch_walks++;
     walk_begin(cpu, va);
     hv_mmu_walk(cpu, va, HV_ACC_EXEC, cpu->el, &w);
-    if (!w.fsc) tlb_fill(cpu, va, cpu->el, &w);
+    if (__builtin_expect(!w.fsc, 1)) tlb_fill(cpu, va, cpu->el, &w);
     walk_end(cpu);
-    if (w.fsc) {
+    if (__builtin_expect(w.fsc != 0, 0)) {
         hv_raise_abort(cpu, 1, va, w.fsc, 0, w.s1ptw, va);
         return NULL;
     }
@@ -859,16 +865,16 @@ int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags) {
     uint32_t bytes = ((flags >> 3) & 63) + 1;
     int el = table ? 1 : 0;
     uint64_t off = va & PAGE_MASK;
-    if (off + bytes > PAGE_MASK + 1) return 1; /* crosses into the next page: the helper */
+    if (__builtin_expect(off + bytes > PAGE_MASK + 1, 0)) return 1; /* crosses into the next page: the helper */
     /* In the page, but where the fast check cannot pass (it allows HV_TLB_ADJ bytes of every access, so a small one in a
        page's last HV_TLB_ADJ bytes misses): a refill would come straight back here. */
-    if (bytes <= HV_TLB_ADJ + 1 && off + HV_TLB_ADJ > PAGE_MASK) return 1;
+    if (__builtin_expect(bytes <= HV_TLB_ADJ + 1 && off + HV_TLB_ADJ > PAGE_MASK, 0)) return 1;
     HvWalk w;
     walk_begin(cpu, va);
     hv_mmu_walk(cpu, va, write ? HV_ACC_WRITE : HV_ACC_READ, el, &w);
-    if (!w.fsc) tlb_fill(cpu, va, el, &w);
+    if (__builtin_expect(!w.fsc, 1)) tlb_fill(cpu, va, el, &w);
     walk_end(cpu);
-    if (w.fsc) return 1;
+    if (__builtin_expect(w.fsc != 0, 0)) return 1;
     HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
     uint64_t tag = write ? e->write_tag : e->read_tag;
     if (cpu->m->stats_interval) cpu->m->stats.refills++;

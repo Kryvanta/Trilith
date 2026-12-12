@@ -37,7 +37,27 @@ uint64_t trilith_absolute_time(void) {
         __atomic_store_n(&counter_freq, f, __ATOMIC_RELAXED);
     }
     uint64_t t = read_cntvct();
-    if (f == 24000000) return t;
+    switch (f) {
+    case 24000000u:
+        return t;
+    case 19200000u:
+        if (t <= UINT64_MAX - (t >> 2)) return t + (t >> 2);
+        break;
+    case 13000000u:
+        if (t <= UINT64_MAX / 24u) return (t * 24u) / 13u;
+        break;
+    case 25000000u:
+        if (t <= UINT64_MAX / 24u) return (t * 24u) / 25u;
+        break;
+    case 26000000u:
+        if (t <= UINT64_MAX / 12u) return (t * 12u) / 13u;
+        break;
+    case 1000000000u:
+        if (t <= UINT64_MAX / 3u) return (t * 3u) / 125u;
+        break;
+    default:
+        break;
+    }
     return (uint64_t)(((unsigned __int128)t * 24000000u) / f);
 }
 

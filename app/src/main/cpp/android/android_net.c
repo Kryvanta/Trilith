@@ -27,7 +27,7 @@
 #define MAX_TCP 128
 #define TCP_MSS 1440
 #define TCP_TX_CAP 65536
-#define TCP_RX_CAP 32768
+#define TCP_RX_CAP 65536
 
 static const uint8_t GW_MAC[6] = {0x52, 0x55, 0x0a, 0x00, 0x02, 0x02};
 static const uint32_t IP_GW = 0x0a000202u;    /* 10.0.2.2 */
@@ -114,10 +114,20 @@ static void wr32(uint8_t *p, uint32_t v) {
 }
 
 static uint16_t csum_add(uint32_t sum, const uint8_t *p, size_t n) {
-    for (size_t i = 0; i + 1 < n; i += 2) sum += (uint32_t)(p[i] << 8 | p[i + 1]);
-    if (n & 1) sum += (uint32_t)(p[n - 1] << 8);
-    while (sum >> 16) sum = (sum & 0xffffu) + (sum >> 16);
-    return (uint16_t)~sum;
+    uint64_t acc = sum;
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t w;
+        memcpy(&w, p + i, sizeof w);
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        w = __builtin_bswap64(w);
+#endif
+        acc += (w >> 48) + ((w >> 32) & 0xffffu) + ((w >> 16) & 0xffffu) + (w & 0xffffu);
+    }
+    for (; i + 1 < n; i += 2) acc += (uint32_t)(p[i] << 8 | p[i + 1]);
+    if (n & 1) acc += (uint32_t)(p[n - 1] << 8);
+    while (acc >> 16) acc = (acc & 0xffffu) + (acc >> 16);
+    return (uint16_t)~acc;
 }
 
 static uint16_t l4_csum(uint32_t src, uint32_t dst, uint8_t proto, const uint8_t *l4, size_t len) {
