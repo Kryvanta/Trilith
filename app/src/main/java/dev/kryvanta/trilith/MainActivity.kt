@@ -1453,7 +1453,12 @@ class MainActivity : Activity() {
                     showStoppedOverlay()
                 }
             }
-            if (state != 0 && state != 2 || MacService.lastError != null) bootRequested = false
+            if (state != 0 && state != 2 || MacService.lastError != null) {
+                // A refused boot leaves the state at 2 (no change above), so show its reason here, or the
+                // session waits on its progress bar for good (after an install: the installer is still attached).
+                if (bootRequested && MacService.lastError != null && currentScreen == Screen.SESSION) showStoppedOverlay()
+                bootRequested = false
+            }
             // Only when it changes: setting a window flag relayouts the whole window, even to the same value
             // (every 1.5 s, the UI thread and RenderThread redid the layout for nothing while the Mac ran).
             val keepOn = state == 1
