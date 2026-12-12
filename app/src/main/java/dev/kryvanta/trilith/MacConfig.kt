@@ -129,6 +129,21 @@ class MacConfig(private val context: Context, val dir: File) {
         }
     }
 
+    /** The experimental GPU: the next boot goes through Ambrosia with reims-vgpu (MacService.syncAmbrosia). */
+    fun experimentalGpuEnabled(): Boolean = File(dir, EXPERIMENTAL_GPU_FLAG).exists()
+
+    fun setExperimentalGpuEnabled(enabled: Boolean) {
+        val flag = File(dir, EXPERIMENTAL_GPU_FLAG)
+        runCatching {
+            if (enabled) {
+                dir.mkdirs()
+                flag.writeText("1\n")
+            } else flag.delete()
+        }.onFailure { e ->
+            android.util.Log.w("MacConfig", "Failed to update experimental GPU flag: ${e.message}")
+        }
+    }
+
     fun soundEnabled(): Boolean = !File(dir, "no-sound").exists()
 
     fun setSoundEnabled(enabled: Boolean) {
@@ -236,6 +251,11 @@ class MacConfig(private val context: Context, val dir: File) {
          * shaders in `externalFilesDir/spirv/` into `files/spirv/` so Vulkan GPU acceleration works
          * immediately on any device without requiring an ADB push.
          */
+        const val EXPERIMENTAL_GPU_FLAG = "experimental-gpu"
+
+        /** Why the experimental GPU cannot run here, or null; probed once. */
+        val experimentalGpuUnavailable: String? by lazy { TrilithCore.experimentalGpuUnavailable() }
+
         fun syncBundledShaders(context: Context): Int = synchronized(shaderSyncLock) {
             val spirvDir = File(context.filesDir, "spirv").apply { mkdirs() }
             runCatching {

@@ -16,6 +16,9 @@ object TrilithCore {
     /** Probes Vulkan 1.3 GPU capability ("OK:<deviceName - Vulkan X.Y>" or "NO:<reason>"). */
     @JvmStatic external fun gpuStatus(): String
 
+    /** Null when the experimental GPU (Ambrosia with reims-vgpu) can run on this device, else why not. */
+    @JvmStatic external fun experimentalGpuUnavailable(): String?
+
     /** True when the built-in on-device Metal AIR -> Vulkan SPIR-V compiler (libair2spv.so) is present. */
     @JvmStatic external fun hasShaderCompiler(): Boolean
 

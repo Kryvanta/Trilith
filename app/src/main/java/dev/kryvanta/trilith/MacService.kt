@@ -67,18 +67,28 @@ class MacService : Service() {
     }
 
     /**
-     * Experiment: Ambrosia.bin (and its Ambrosia.cpio bundle) in the app's shared folder (adb push) boot the Mac
-     * through Ambrosia instead of AVPBooter (trilith_jni.c, engine/host/vm.c). They are copied beside the disk
-     * at each boot, and removed from there once gone from the shared folder, so deleting them turns it off.
+     * The experimental GPU: with its flag on, Ambrosia.bin and its Ambrosia.cpio bundle go beside the disk, so the
+     * Mac boots through Ambrosia with reims-vgpu instead of AVPBooter (trilith_jni.c, engine/host/vm.c); with it off
+     * they are removed. They come from the APK (packaged with -Preims), or from the app's shared folder when there
+     * (adb push), which lets a firmware or bundle be tried without a rebuild.
      */
     private fun syncAmbrosia(ctx: Context, macDir: File) {
-        val shared = ctx.getExternalFilesDir(null) ?: return
+        val enabled = File(macDir, MacConfig.EXPERIMENTAL_GPU_FLAG).exists()
+        val shared = ctx.getExternalFilesDir(null)
         for (name in listOf("Ambrosia.bin", "Ambrosia.cpio")) {
-            val src = File(shared, name)
             val dst = File(macDir, name)
-            if (src.isFile) runCatching { src.copyTo(dst, overwrite = true) }
-                .onFailure { Log.w("MacService", "Cannot copy $name: ${it.message}") }
-            else if (dst.exists()) dst.delete()
+            if (!enabled) {
+                if (dst.exists()) dst.delete()
+                continue
+            }
+            runCatching {
+                val src = shared?.let { File(it, name) }?.takeIf { it.isFile }
+                if (src != null) src.copyTo(dst, overwrite = true)
+                else ctx.assets.open("ambrosia/$name").use { input -> dst.outputStream().use { input.copyTo(it) } }
+            }.onFailure {
+                Log.w("MacService", "Cannot place $name: ${it.message}")
+                dst.delete()
+            }
         }
     }
 

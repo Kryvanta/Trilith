@@ -17,6 +17,8 @@
     <string name="config_refresh_rate">Refresh rate</string>
     <string name="config_refresh_note">30 Hz recommended on mobile (applies on next boot).</string>
     <string name="config_sound_card">macOS virtual sound card</string>
+    <string name="config_experimental_gpu">Experimental GPU (reims-vgpu)</string>
+    <string name="config_experimental_gpu_note">Boots through Ambrosia with a Metal GPU on Turnip, from the next start. The first boot takes a few minutes. A Mac started this way cannot be saved for resume.</string>
     <string name="config_bg_pause">Pause Mac in background</string>
     <string name="config_bg_pause_note">Pauses virtual CPUs 3 s after leaving Trilith to save battery and RAM, and resumes on return.</string>
     <string name="config_telemetry_hud">RAM &amp; temperature HUD</string>

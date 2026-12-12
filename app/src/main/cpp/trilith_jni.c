@@ -280,22 +280,33 @@ static int prewarm_jit_for_ram(int ram_mb) {
     return trilith_ios_jit_prewarm(512u << 20) ? 1 : 0;
 }
 
-/* experiment: with Ambrosia, reims-vgpu's GPU where the APK carries its libraries (packaged with -PreimsLibs):
-   Turnip through iDroid's Vulkan shim, the library and its compile helper. vmapple.c attaches the device when
-   TRILITH_REIMS_LIB names the library. */
-static void reims_setup(const char *mac_dir, int ambrosia) {
-    unsetenv("TRILITH_REIMS_LIB");
+/* The experimental GPU: Ambrosia with reims-vgpu's GPU, where the APK carries its libraries (packaged with -Preims):
+   Turnip through iDroid's Vulkan shim, the library and its compile helper. NULL when it can run here, else why not. */
+static const char *reims_unavailable(char *libdir, size_t cap) {
     Dl_info info;
-    if (!ambrosia || !dladdr((void *)reims_setup, &info) || !info.dli_fname) return;
-    char libdir[1024], path[1100], shim[1100], helper[1100], home[1100];
-    snprintf(libdir, sizeof libdir, "%s", info.dli_fname);
+    if (!dladdr((void *)reims_unavailable, &info) || !info.dli_fname) return "the app's library folder is unknown";
+    snprintf(libdir, cap, "%s", info.dli_fname);
     char *slash = strrchr(libdir, '/');
-    if (!slash) return;
+    if (!slash) return "the app's library folder is unknown";
     *slash = 0;
+    char path[1100];
     snprintf(path, sizeof path, "%s/libreims_vgpu.so", libdir);
-    if (access(path, R_OK) != 0) return; /* not packaged, or not extracted to files */
-    char libdir_slash[1100]; /* the shim appends file names to its directories as they are */
-    snprintf(libdir_slash, sizeof libdir_slash, "%s/", libdir);
+    if (access(path, R_OK) != 0) return "this build does not include it";
+    /* Turnip drives Adreno 6xx and 7xx; Qualcomm's own driver lacks what reims-vgpu needs (shaderInt64). */
+    char gpu[192] = "";
+    hv_pvg_vulkan_probe(gpu, sizeof gpu);
+    const char *a = strstr(gpu, "Adreno");
+    while (a && *a && (*a < '0' || *a > '9')) a++;
+    int model = a && *a ? atoi(a) : 0;
+    if (model < 600 || model >= 800) return "it needs an Adreno 6xx or 7xx GPU";
+    return NULL;
+}
+
+/* vmapple.c attaches the device when TRILITH_REIMS_LIB names the library. */
+static void reims_setup(const char *mac_dir, const char *libdir) {
+    char path[1100], shim[1100], helper[1100], home[1100], libdir_slash[1100];
+    snprintf(path, sizeof path, "%s/libreims_vgpu.so", libdir);
+    snprintf(libdir_slash, sizeof libdir_slash, "%s/", libdir); /* the shim appends file names to its directories */
     setenv("IDROID_VULKAN_DRIVER_DIR", libdir_slash, 1);
     setenv("IDROID_VULKAN_DRIVER_NAME", "libvulkan_freedreno.so", 1);
     setenv("IDROID_VULKAN_HOOK_DIR", libdir_slash, 1);
@@ -307,6 +318,13 @@ static void reims_setup(const char *mac_dir, int ambrosia) {
     snprintf(home, sizeof home, "%s/../../reims-home", mac_dir); /* where the library keeps its shader cache */
     setenv("HOME", home, 1);
     setenv("TRILITH_REIMS_LIB", path, 1);
+}
+
+JNIEXPORT jstring JNICALL Java_dev_kryvanta_trilith_TrilithCore_experimentalGpuUnavailable(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char libdir[1024];
+    const char *why = reims_unavailable(libdir, sizeof libdir);
+    return why ? (*env)->NewStringUTF(env, why) : NULL;
 }
 
 /* Boots (or resumes from snapshot) the Mac in folder dir (AVPBooter.vmapple2.bin, disk.img, aux.img, disk.img.ecid).
@@ -336,11 +354,18 @@ static jstring boot_or_resume_jni(JNIEnv *env, jstring jdir, jint ram_mb, jint c
     const char *dir = jdir ? (*env)->GetStringUTFChars(env, jdir, NULL) : NULL;
     if (!dir) return (*env)->NewStringUTF(env, "Missing Mac folder path.");
     char rom[1024], disk[1024], aux[1024], ecid_path[1024], err[256] = "";
-    /* experiment: an Ambrosia.bin beside the disk boots through Ambrosia instead of AVPBooter (vm.c picks its layout).
-       Not for a resume: a snapshot holds the layout it was saved with. */
+    /* The experimental GPU: an Ambrosia.bin beside the disk (MacService puts it there) boots through Ambrosia instead
+       of AVPBooter (vm.c picks its layout), where the GPU can run here. Not for a resume: a snapshot holds AVPBooter's. */
+    char reims_dir[1024];
+    unsetenv("TRILITH_REIMS_LIB");
     snprintf(rom, sizeof rom, "%s/Ambrosia.bin", dir);
-    if (jsnap || access(rom, F_OK) != 0) snprintf(rom, sizeof rom, "%s/AVPBooter.vmapple2.bin", dir);
-    reims_setup(dir, strstr(rom, "/Ambrosia.bin") != NULL);
+    const char *reims_why = jsnap || access(rom, F_OK) != 0 ? "" : reims_unavailable(reims_dir, sizeof reims_dir);
+    if (reims_why) {
+        if (*reims_why) __android_log_print(ANDROID_LOG_WARN, TAG, "experimental GPU off: %s", reims_why);
+        snprintf(rom, sizeof rom, "%s/AVPBooter.vmapple2.bin", dir);
+    } else {
+        reims_setup(dir, reims_dir);
+    }
     snprintf(disk, sizeof disk, "%s/disk.img", dir);
     snprintf(aux, sizeof aux, "%s/aux.img", dir);
     snprintf(ecid_path, sizeof ecid_path, "%s/disk.img.ecid", dir);

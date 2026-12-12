@@ -56,11 +56,13 @@ android {
         aidl = true
         buildConfig = true
     }
-    // experiment: -PreimsLibs=<dir> packs reims-vgpu's Android libraries (<dir>/arm64-v8a: the library, its compile
-    // helper, Turnip, iDroid's Vulkan shim and its hooks) and extracts native libraries to files, which the shim's
-    // driver loading and the helper's exec need (reims_setup in trilith_jni.c).
-    (project.findProperty("reimsLibs") as String?)?.let { dir ->
-        sourceSets["main"].jniLibs.srcDir(dir)
+    // The experimental GPU: -Preims=<dir> packs reims-vgpu's Android libraries (<dir>/jni/arm64-v8a: the library,
+    // its compile helper, Turnip, iDroid's Vulkan shim and its hooks) and Ambrosia's firmware and bundle
+    // (<dir>/assets/ambrosia), and extracts native libraries to files, which the shim's driver loading and the
+    // helper's exec need (reims_setup in trilith_jni.c). Without it the app offers no experimental GPU.
+    (project.findProperty("reims") as String?)?.let { dir ->
+        sourceSets["main"].jniLibs.srcDir("$dir/jni")
+        sourceSets["main"].assets.srcDir("$dir/assets")
         packaging.jniLibs.useLegacyPackaging = true
     }
 }

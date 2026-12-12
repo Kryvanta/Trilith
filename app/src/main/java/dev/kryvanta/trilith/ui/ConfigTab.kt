@@ -382,6 +382,14 @@ class ConfigTab(
                 isChecked = { macConfig.soundEnabled() },
                 onToggle = { macConfig.setSoundEnabled(!macConfig.soundEnabled()) },
             )
+            if (MacConfig.experimentalGpuUnavailable == null) {
+                addToggleCard(
+                    title = activity.getString(R.string.config_experimental_gpu),
+                    subtitle = activity.getString(R.string.config_experimental_gpu_note),
+                    isChecked = { macConfig.experimentalGpuEnabled() },
+                    onToggle = { macConfig.setExperimentalGpuEnabled(!macConfig.experimentalGpuEnabled()) },
+                )
+            }
             addToggleCard(
                 title = activity.getString(R.string.config_bg_pause),
                 subtitle = activity.getString(R.string.config_bg_pause_note),
