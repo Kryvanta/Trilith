@@ -214,6 +214,54 @@ static void wr_dec(int fd, uint64_t v) {
     (void)write(fd, buf + i, (size_t)(sizeof buf - i));
 }
 
+static uint64_t parse_hex(const char **s) {
+    uint64_t v = 0;
+    for (;; (*s)++) {
+        char c = **s;
+        if (c >= '0' && c <= '9') v = v << 4 | (uint64_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') v = v << 4 | (uint64_t)(c - 'a' + 10);
+        else return v;
+    }
+}
+
+/* Which mapping (library) holds addr, and the offset to symbolize it with: a
+   PC outside the JIT says nothing without it. Plain open/read, so safe here. */
+static void wr_mapping(int fd, const char *label, uint64_t addr) {
+    static char buf[8192];
+    int maps = open("/proc/self/maps", O_RDONLY);
+    if (maps < 0) return;
+    size_t have = 0;
+    for (;;) {
+        ssize_t n = read(maps, buf + have, sizeof buf - 1 - have);
+        if (n <= 0) break;
+        have += (size_t)n;
+        buf[have] = 0;
+        char *line = buf, *nl;
+        while ((nl = strchr(line, '\n'))) {
+            *nl = 0;
+            const char *p = line;
+            uint64_t start = parse_hex(&p);
+            p++;
+            uint64_t end = parse_hex(&p);
+            if (addr >= start && addr < end) {
+                p += 6; /* " r-xp " */
+                uint64_t off = parse_hex(&p);
+                const char *path = strchr(p, '/');
+                if (!path) path = strchr(p, '[');
+                wr_str(fd, label); wr_str(fd, path ? path : "(anonymous)");
+                wr_str(fd, " +"); wr_hex64(fd, addr - start + off); wr_str(fd, "\n");
+                close(maps);
+                return;
+            }
+            line = nl + 1;
+        }
+        have = (size_t)(buf + have - line);
+        memmove(buf, line, have);
+        if (have == sizeof buf - 1) have = 0; /* a line longer than the buffer: drop it */
+    }
+    close(maps);
+}
+
 static void write_crash_log(int sig, uint64_t pc, uint64_t lr, uint64_t sp, uint64_t fault_addr, uint64_t rx,
                             uint64_t used, int in_rx) {
     if (!crash_log_path[0]) return;
@@ -229,6 +277,10 @@ static void write_crash_log(int sig, uint64_t pc, uint64_t lr, uint64_t sp, uint
     wr_str(fd, "In JIT: "); wr_str(fd, in_rx ? "yes" : "no"); wr_str(fd, "\n");
     wr_str(fd, "LR: "); wr_hex64(fd, lr); wr_str(fd, ", SP: "); wr_hex64(fd, sp); wr_str(fd, "\n");
     wr_str(fd, "si_addr: "); wr_hex64(fd, fault_addr); wr_str(fd, "\n");
+    if (!in_rx) {
+        wr_mapping(fd, "PC in: ", pc);
+        wr_mapping(fd, "LR in: ", lr);
+    }
     if (in_rx && pc + 4 <= rx + used) {
         wr_str(fd, "word_at_pc: ");
         wr_hex32(fd, *(const volatile uint32_t *)(uintptr_t)pc);
