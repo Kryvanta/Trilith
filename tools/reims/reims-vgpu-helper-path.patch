@@ -1,0 +1,18 @@
+diff --git a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs b/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
+index 50ee1e6..6b6f627 100644
+--- a/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
++++ b/crates/reims-vgpu-vulkan/src/rt_platform/stage.rs
+@@ -199,6 +199,13 @@ fn helper_run(uuid: [u8; 16]) -> Result<HelperRun, String> {
+     #[cfg(target_os = "android")]
+     let program =
+         if program.is_file() { program } else { exe.with_file_name("libreims_vgpu_compile.so") };
++    // Trilith: a library inside an app's own process (app_process), whose executable has no helper beside it,
++    // names the helper's path.
++    #[cfg(target_os = "android")]
++    let program = match std::env::var_os("REIMS_VGPU_HELPER") {
++        Some(path) if !program.is_file() => std::path::PathBuf::from(path),
++        _ => program,
++    };
+     if !program.is_file() {
+         return Err(format!("{} is not there", program.display()));
+     }

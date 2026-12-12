@@ -55,6 +55,18 @@ jobs:
           mkdir -p scratch/llvm-spirv-android
           cp -a "$RUNNER_TEMP/llvm-spirv-android/." scratch/llvm-spirv-android/
 
+      # The experimental GPU (docs/experimental-gpu.md): tools/build_reims_deps.sh's output, packed with
+      # tar -czf trilith-reims-arm64.tar.gz -C scratch/reims jni assets
+      - name: Fetch the experimental GPU's parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset=trilith-reims-arm64.tar.gz
+          gh release download build-deps -p "$asset" --dir "$RUNNER_TEMP"
+          printf '%s  %s\n' 'c99908d41b697133b3d378a54d5d0d068cade8847b4f36caa09bcb9efe715a0a' "$RUNNER_TEMP/$asset" | sha256sum -c -
+          mkdir -p scratch/reims
+          tar -xzf "$RUNNER_TEMP/$asset" -C scratch/reims
+
       - name: Decode release keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -78,7 +90,8 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease \
             -PversionName="${{ steps.version.outputs.version }}" \
-            -PversionCode="${{ github.run_number }}"
+            -PversionCode="${{ github.run_number }}" \
+            -Preims="$PWD/scratch/reims"
           APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           cp "$APK" "Trilith-${{ steps.version.outputs.version }}.apk"
 
